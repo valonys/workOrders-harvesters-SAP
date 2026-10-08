@@ -1,15 +1,17 @@
 """Look up the next IP10 PlanDate for a list of maintenance plans.
 
 The recorded planDate.vbs only opens /nIP10 and scrolls the scheduling table.
-This driver enters each plan, reads PlanDate, status and Completion date, and
-keeps the earliest call that is still on or after today and is not Complete,
-plus the latest Completion date on the open scheduling page.
+This driver enters each plan, reads PlanDate, status, Completion date and the
+Due packages on that PlanDate row, and keeps the earliest call that is still
+on or after today and is not Complete, plus the latest Completion date on the
+open scheduling page.
 """
 
 from __future__ import annotations
 
 import csv
 import re
+import time
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -27,7 +29,7 @@ DEFAULT_LIST = PROJECT_ROOT / "data" / "ip10_maintenance_plans.txt"
 DEFAULT_OUT = PROJECT_ROOT / "data" / "ip10_plan_dates.csv"
 
 _SAP_DATE = re.compile(r"^(\d{2})\.(\d{2})\.(\d{4})$")
-_PLAN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,40}$")
+_PLAN_MAX = 60
 
 _PLAN_FIELDS = (
     "wnd[0]/usr/ctxtRMIPM-WARPL",
@@ -44,8 +46,9 @@ _TABLE_ID = (
 )
 _TABLE_NAME = "SAPLIWP3TCTRL_0121"
 
-# plan date, status, completion date
-CallRow = Tuple[str, str, str]
+# plan date, status, completion date, due packages (months on that row)
+CallRow = Tuple[str, str, str, str]
+_CHECK_TOLERANCE_MONTHS = 6
 
 
 @dataclass
@@ -53,7 +56,23 @@ class PlanDateResult:
     plan: str
     plan_date: str
     completion_date: str = ""
+    due_packages: str = ""
+    check: str = ""
+    seconds: str = ""
     detail: str = ""
+
+
+def _is_plan_id(plan: str) -> bool:
+    """True for a SAP plan id, including ``/``, ``\\``, ``|``, ``_`` and ``-``.
+
+    The id must contain a letter or digit. Other printable characters are kept
+    so newly created plans are not rejected for punctuation.
+    """
+    if not 2 <= len(plan) <= _PLAN_MAX:
+        return False
+    if any(ord(ch) < 32 for ch in plan):
+        return False
+    return any(ch.isalnum() for ch in plan)
 
 
 def load_plans(path: Path) -> List[str]:
@@ -67,7 +86,7 @@ def load_plans(path: Path) -> List[str]:
         if not text or text.startswith("#"):
             continue
         plan = re.split(r"[\s,;]+", text, maxsplit=1)[0].strip()
-        if not _PLAN_RE.match(plan):
+        if not _is_plan_id(plan):
             raise ConfigError(f"Not a maintenance plan id: {plan!r} in {path.name}")
         key = plan.upper()
         if key in seen:
@@ -95,13 +114,10 @@ def format_sap_date(value: date) -> str:
     return value.strftime("%d.%m.%Y")
 
 
-def next_plan_date(calls: Sequence[CallRow], today: date) -> str:
-    """Earliest PlanDate on or after today whose status is not Complete.
-
-    ``calls`` are ``(plan_date_text, status_text)`` as shown on the IP10 list.
-    The returned text stays in SAP's ``DD.MM.YYYY`` form. Empty when none qualify.
-    """
-    best: Optional[date] = None
+def plan_call(calls: Sequence[Sequence[str]], today: date) -> Optional[Sequence[str]]:
+    """Call row for the earliest PlanDate on or after today that is not Complete."""
+    best: Optional[Sequence[str]] = None
+    best_date: Optional[date] = None
     for call in calls:
         raw_date, status = call[0], call[1]
         if "complete" in (status or "").lower():
@@ -109,9 +125,71 @@ def next_plan_date(calls: Sequence[CallRow], today: date) -> str:
         parsed = parse_sap_date(raw_date)
         if parsed is None or parsed < today:
             continue
-        if best is None or parsed < best:
-            best = parsed
-    return format_sap_date(best) if best else ""
+        if best_date is None or parsed < best_date:
+            best = call
+            best_date = parsed
+    return best
+
+
+def next_plan_date(calls: Sequence[Sequence[str]], today: date) -> str:
+    """Earliest PlanDate on or after today whose status is not Complete.
+
+    ``calls`` are ``(plan_date_text, status_text, ...)`` as shown on the IP10 list.
+    The returned text stays in SAP's ``DD.MM.YYYY`` form. Empty when none qualify.
+    """
+    chosen = plan_call(calls, today)
+    return chosen[0] if chosen else ""
+
+
+def due_packages_for(calls: Sequence[Sequence[str]], today: date) -> str:
+    """Due packages on the same row as the harvested PlanDate, as a month count."""
+    chosen = plan_call(calls, today)
+    if not chosen or len(chosen) < 4:
+        return ""
+    return _normalize_due_packages(chosen[3])
+
+
+_DUE_MONTHS = re.compile(
+    r"^(\d+)\s*(mon|month|months|m|yr|year|years|y)?$",
+    re.IGNORECASE,
+)
+
+
+def parse_due_months(text: str) -> Optional[int]:
+    """Month count from an IP10 Due packages cell. ``3 YR`` is 36 months."""
+    match = _DUE_MONTHS.match((text or "").strip())
+    if not match:
+        return None
+    value = int(match.group(1))
+    unit = (match.group(2) or "").lower()
+    if unit in {"yr", "year", "years", "y"}:
+        return value * 12
+    return value
+
+
+def _normalize_due_packages(text: str) -> str:
+    months = parse_due_months(text)
+    if months is None:
+        return (text or "").strip()
+    return str(months)
+
+
+def schedule_check(completion: str, due_packages: str, plan_date: str) -> str:
+    """✅ when Completion Date + Due Packages is within 6 months of PlanDate.
+
+    The gap is the absolute difference in calendar months, the same comparison
+    as Excel ``EDATE``. Blank when any of the three values is missing.
+    """
+    completed = parse_sap_date(completion)
+    planned = parse_sap_date(plan_date)
+    months = parse_due_months(due_packages)
+    if completed is None or planned is None or months is None:
+        return ""
+    expected = completed.year * 12 + completed.month + months
+    actual = planned.year * 12 + planned.month
+    if abs(actual - expected) <= _CHECK_TOLERANCE_MONTHS:
+        return "✅"
+    return "❌"
 
 
 def latest_completion_date(calls: Sequence[Sequence[str]]) -> str:
@@ -141,9 +219,27 @@ def write_csv(path: Path, rows: Sequence[PlanDateResult]) -> Path:
 def _write_csv(path: Path, rows: Sequence[PlanDateResult]) -> None:
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["Inspection Plan", "PlanDate", "Completion Date"])
+        writer.writerow(
+            [
+                "Inspection Plan",
+                "Completion Date",
+                "Due Packages",
+                "PlanDate",
+                "Checks",
+                "Seconds",
+            ]
+        )
         for row in rows:
-            writer.writerow([row.plan, row.plan_date, row.completion_date])
+            writer.writerow(
+                [
+                    row.plan,
+                    row.completion_date,
+                    row.due_packages,
+                    row.plan_date,
+                    row.check,
+                    row.seconds,
+                ]
+            )
 
 
 def run(
@@ -166,28 +262,39 @@ def run(
     with gui.session() as session:
         for index, plan in enumerate(plans, start=1):
             log.info("[%d/%d] %s", index, len(plans), plan)
+            started = time.perf_counter()
             try:
                 calls = _read_plan(session, plan)
-                chosen = next_plan_date(calls, as_of)
-                completed = latest_completion_date(calls)
+                fields = _result_fields(calls, as_of)
+                chosen, completed, due, check = fields
                 detail = "" if chosen else "no upcoming PlanDate"
+                seconds = _elapsed_seconds(started)
                 log.info(
-                    "%s -> plan %s, completed %s (%d call(s))",
+                    "%s -> plan %s, completed %s, due %s, check %s, %ss (%d call(s))",
                     plan,
                     chosen or "<none>",
                     completed or "<none>",
+                    due or "<none>",
+                    check or "<none>",
+                    seconds,
                     len(calls),
                 )
             except Exception as exc:
                 log.exception("Failed on plan %s", plan)
                 chosen = ""
                 completed = ""
+                due = ""
+                check = ""
+                seconds = _elapsed_seconds(started)
                 detail = str(exc)
             rows.append(
                 PlanDateResult(
                     plan=plan,
                     plan_date=chosen,
                     completion_date=completed,
+                    due_packages=due,
+                    check=check,
+                    seconds=seconds,
                     detail=detail,
                 )
             )
@@ -195,21 +302,38 @@ def run(
     return rows
 
 
+def _elapsed_seconds(started: float) -> str:
+    """Seconds from ``started`` (a ``time.perf_counter`` value) to now."""
+    return f"{time.perf_counter() - started:.2f}"
+
+
+def _result_fields(calls: Sequence[Sequence[str]], today: date) -> Tuple[str, str, str, str]:
+    chosen = next_plan_date(calls, today)
+    completed = latest_completion_date(calls)
+    due = due_packages_for(calls, today)
+    return chosen, completed, due, schedule_check(completed, due, chosen)
+
+
 def _mock_row(plan: str, today: date) -> PlanDateResult:
     """Stable demo calls so a list run can be checked without SAP."""
     year = today.year
     calls = [
-        (f"01.01.{year - 6}", "New start Complete", f"15.01.{year - 6}"),
-        (f"14.02.{year - 4}", "New start Complete", f"27.02.{year - 4}"),
-        (f"15.08.{year + 3}", "New start Hold", ""),
-        (f"15.02.{year + 7}", "Scheduled Hold", ""),
+        (f"01.01.{year - 6}", "New start Complete", f"15.01.{year - 6}", "12"),
+        (f"14.02.{year - 4}", "New start Complete", f"27.02.{year - 4}", "24"),
+        (f"15.08.{year + 3}", "New start Hold", "", "84"),
+        (f"15.02.{year + 7}", "Scheduled Hold", "", "48"),
     ]
     if plan.upper().endswith("0"):
-        calls = [(f"14.02.{year - 4}", "New start Complete", f"27.02.{year - 4}")]
+        calls = [(f"14.02.{year - 4}", "New start Complete", f"27.02.{year - 4}", "24")]
+    started = time.perf_counter()
+    chosen, completed, due, check = _result_fields(calls, today)
     return PlanDateResult(
         plan=plan,
-        plan_date=next_plan_date(calls, today),
-        completion_date=latest_completion_date(calls),
+        plan_date=chosen,
+        completion_date=completed,
+        due_packages=due,
+        check=check,
+        seconds=_elapsed_seconds(started),
     )
 
 
@@ -363,10 +487,11 @@ def _read_calls(session: SapSession, table) -> List[CallRow]:
 
 
 def _read_visible_pairs(table) -> List[CallRow]:
-    """PlanDate is RMIPM-NPLDA; status is TERMFELD2. Ids look like name[col,row]."""
+    """PlanDate is RMIPM-NPLDA; Due packages is TERMFELD3. Ids look like name[col,row]."""
     dates = {}
     statuses = {}
     completions = {}
+    packages = {}
     try:
         count = int(table.Children.Count)
     except Exception:
@@ -377,7 +502,7 @@ def _read_visible_pairs(table) -> List[CallRow]:
         except Exception:
             continue
         name = _attr(child, "Name")
-        if name not in {"RMIPM-NPLDA", "TERMFELD2", "RMIPM-LRMDT"}:
+        if name not in {"RMIPM-NPLDA", "TERMFELD2", "RMIPM-LRMDT", "TERMFELD3"}:
             continue
         row = _visible_row(child)
         if row is None:
@@ -387,12 +512,19 @@ def _read_visible_pairs(table) -> List[CallRow]:
             dates[row] = text
         elif name == "RMIPM-LRMDT":
             completions[row] = text
+        elif name == "TERMFELD3":
+            packages[row] = text
         else:
             statuses[row] = text
     pairs: List[CallRow] = []
-    for row in sorted(set(dates) | set(statuses) | set(completions)):
+    for row in sorted(set(dates) | set(statuses) | set(completions) | set(packages)):
         pairs.append(
-            (dates.get(row, ""), statuses.get(row, ""), completions.get(row, ""))
+            (
+                dates.get(row, ""),
+                statuses.get(row, ""),
+                completions.get(row, ""),
+                packages.get(row, ""),
+            )
         )
     return pairs
 
@@ -408,6 +540,7 @@ def _read_visible_via_getcell(table, count: int) -> List[CallRow]:
     date_col = _column_index(table, "plandate", "plan date")
     status_col = _column_index(table, "scheduling type", "status")
     done_col = _column_index(table, "completion")
+    due_col = _column_index(table, "due package")
     if date_col is None:
         date_col = 1
     rows: List[CallRow] = []
@@ -415,8 +548,9 @@ def _read_visible_via_getcell(table, count: int) -> List[CallRow]:
         raw_date = _cell_text(table, offset, date_col)
         status = _cell_text(table, offset, status_col) if status_col is not None else ""
         completed = _cell_text(table, offset, done_col) if done_col is not None else ""
-        if raw_date or status or completed:
-            rows.append((raw_date, status, completed))
+        due = _cell_text(table, offset, due_col) if due_col is not None else ""
+        if raw_date or status or completed or due:
+            rows.append((raw_date, status, completed, due))
     return rows
 
 

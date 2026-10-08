@@ -480,6 +480,41 @@ class Ip10LookaheadTests(unittest.TestCase):
         ]
         self.assertEqual(latest_completion_date(calls), "26.01.2026")
 
+    def test_due_packages_come_from_the_plan_date_row(self):
+        from datetime import date
+
+        from iw29_export.ip10 import due_packages_for, parse_due_months, schedule_check
+
+        calls = [
+            ("06.01.2027", "New start Complete", "26.01.2026", "12"),
+            ("04.01.2029", "New start Hold", "", "36"),
+            ("04.01.2032", "Scheduled Hold", "", "48"),
+        ]
+        self.assertEqual(due_packages_for(calls, date(2026, 10, 6)), "36")
+        self.assertEqual(schedule_check("26.01.2026", "36", "04.01.2029"), "✅")
+        self.assertEqual(schedule_check("23.01.2023", "72", "23.01.2027"), "❌")
+        self.assertEqual(schedule_check("01.01.2024", "36", "01.07.2027"), "✅")
+        self.assertEqual(schedule_check("01.01.2024", "36", "01.08.2027"), "❌")
+        self.assertEqual(schedule_check("26.01.2026", "", "04.01.2029"), "")
+        self.assertEqual(parse_due_months("3 YR"), 36)
+
+    def test_plan_ids_keep_punctuation(self):
+        from iw29_export.ip10 import load_plans
+
+        with tempfile.TemporaryDirectory() as scratch:
+            listing = Path(scratch) / "plans.txt"
+            listing.write_text(
+                "AD/PS33113B1\n"
+                r"AD\PS33113B1" + "\n"
+                "ACPSV_311-53|A\n"
+                "nope\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                load_plans(listing),
+                ["AD/PS33113B1", r"AD\PS33113B1", "ACPSV_311-53|A", "nope"],
+            )
+
     def test_list_of_five_writes_two_column_csv(self):
         from datetime import date
 
@@ -503,14 +538,23 @@ class Ip10LookaheadTests(unittest.TestCase):
             rows = run(config, listing, out, today=date(2026, 10, 2))
             text = out.read_text(encoding="utf-8-sig")
         self.assertEqual(len(rows), 5)
-        self.assertTrue(text.startswith("Inspection Plan,PlanDate,Completion Date"))
+        self.assertTrue(
+            text.startswith(
+                "Inspection Plan,Completion Date,Due Packages,PlanDate,Checks,Seconds"
+            )
+        )
         self.assertEqual(len(text.splitlines()), 6)
         dated = [row for row in rows if row.plan != "ACPSV00000"]
         self.assertTrue(all(row.plan_date == "15.08.2029" for row in dated))
         self.assertTrue(all(row.completion_date == "27.02.2022" for row in dated))
+        self.assertTrue(all(row.due_packages == "84" for row in dated))
+        self.assertTrue(all(row.check == "✅" for row in dated))
+        self.assertTrue(all(float(row.seconds) >= 0 for row in rows))
         history = next(row for row in rows if row.plan == "ACPSV00000")
         self.assertEqual(history.plan_date, "")
         self.assertEqual(history.completion_date, "27.02.2022")
+        self.assertEqual(history.due_packages, "")
+        self.assertEqual(history.check, "")
 
 
 if __name__ == "__main__":
