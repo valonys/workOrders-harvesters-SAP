@@ -1,0 +1,61 @@
+﻿Inspection Plan,Maintenance Item,Item Text,Completion Date,Due Packages,PlanDate,Checks,Seconds
+IPC-FG062220,30016112,External damage major inspection,29.08.2024,36,29.08.2027,✅,11.93
+IPC-FG062220,30016112,External damage major inspection,29.08.2024,36,29.08.2030,❌,11.93
+IPC-FG062220,30016112,External damage major inspection,29.08.2024,36,29.08.2033,❌,11.93
+IPN-FG061601,30016121,Insp Group Line IPN-_FG-0616-01-B513,31.08.2024,36,31.08.2027,✅,12.10
+IPN-FG061601,30016121,Insp Group Line IPN-_FG-0616-01-B513,31.08.2024,36,31.08.2030,❌,12.10
+IPN-FG061601,30016121,Insp Group Line IPN-_FG-0616-01-B513,31.08.2024,36,31.08.2033,❌,12.10
+IPN-NH068312,30015304,UTC + External damage major inspection,30.08.2026,60,31.08.2036,❌,35.38
+IPN-NH068312,30015304,UTC + External damage major inspection,30.08.2026,60,31.08.2031,✅,35.38
+IPN-NH068312,30015305,External damage major inspection,05.08.2023,36,31.08.2027,❌,35.38
+IPN-NH068312,30015305,External damage major inspection,05.08.2023,36,31.08.2030,❌,35.38
+IPN-NH068312,30015305,External damage major inspection,05.08.2023,36,31.08.2033,❌,35.38
+IPN-NH063019,30015123,External damage major inspection,01.03.2025,30,01.09.2027,✅,12.14
+IPN-NH063019,30015123,External damage major inspection,01.03.2025,30,01.03.2030,❌,12.14
+IPN-NH063019,30015123,External damage major inspection,01.03.2025,30,01.09.2032,❌,12.14
+IPN-NH063019,30015123,External damage major inspection,01.03.2025,30,01.03.2035,❌,12.14
+IPN-NH063019,30015123,External damage major inspection,01.03.2025,30,01.09.2037,❌,12.14
+IPN-NG065516,30015049,External damage major inspection,02.03.2025,30,02.09.2027,✅,10.50
+IPN-NG065516,30015049,External damage major inspection,02.03.2025,30,02.03.2030,❌,10.50
+IPN-NG065516,30015049,External damage major inspection,02.03.2025,30,02.09.2032,❌,10.50
+IPN-NG065516,30015049,External damage major inspection,02.03.2025,30,02.03.2035,❌,10.50
+IPN-NG065516,30015049,External damage major inspection,02.03.2025,30,02.09.2037,❌,10.50
+IPN-GH063121,30014900,UTC + External damage major inspection,08.09.2026,36,02.09.2035,❌,25.35
+IPN-GH063121,30014900,UTC + External damage major inspection,08.09.2026,36,02.09.2029,✅,25.35
+IPN-GH063121,30014900,UTC + External damage major inspection,08.09.2026,36,02.09.2032,❌,25.35
+IPN-GH063121,30014901,External damage major inspection,25.07.2025,24,02.09.2027,✅,25.35
+IPN-GH063121,30014901,External damage major inspection,25.07.2025,24,02.09.2031,❌,25.35
+IPN-GH063121,30014901,External damage major inspection,25.07.2025,24,02.09.2033,❌,25.35
+IPN-GH063121,30014901,External damage major inspection,25.07.2025,24,02.09.2037,❌,25.35
+IPN-NG065215,30015009,External damage major inspection,23.06.2023,30,03.09.2027,❌,25.09
+IPN-NG065215,30015009,External damage major inspection,23.06.2023,30,03.03.2030,❌,25.09
+IPN-NG065215,30015009,External damage major inspection,23.06.2023,30,03.09.2032,❌,25.09
+IPN-NG065215,30015009,External damage major inspection,23.06.2023,30,03.03.2035,❌,25.09
+IPN-NG065215,30015009,External damage major inspection,23.06.2023,30,03.09.2037,❌,25.09
+IPN-NG065215,30015008,Non-Intrusive Major inspection,08.09.2026,48,03.09.2034,❌,25.09
+IPN-NG065215,30015008,Non-Intrusive Major inspection,08.09.2026,48,03.09.2030,✅,25.09
+IPN-NG065246,30015024,Non-Intrusive Major inspection,03.03.2025,60,03.09.2027,❌,21.93
+IPN-NG065246,30015024,Non-Intrusive Major inspection,03.03.2025,60,03.09.2032,❌,21.93
+IPN-NG065246,30015024,Non-Intrusive Major inspection,03.03.2025,60,03.09.2037,❌,21.93
+IPN-NG065246,30015025,External damage major inspection,07.05.2022,30,03.03.2035,❌,21.93
+IPN-NG065246,30015025,External damage major inspection,07.05.2022,30,03.03.2030,❌,21.93
+IPN-FG062233,30016142,External damage major inspection,03.03.2025,30,03.09.2027,✅,14.68
+IPN-FG062233,30016142,External damage major inspection,03.03.2025,30,03.03.2030,❌,14.68
+IPN-FG062233,30016142,External damage major inspection,03.03.2025,30,03.09.2032,❌,14.68
+IPN-FG062233,30016142,External damage major inspection,03.03.2025,30,03.03.2035,❌,14.68
+IPN-XD063606,30016369,External damage major inspection,05.09.2025,24,05.09.2027,✅,11.97
+IPN-XD063606,30016369,External damage major inspection,05.09.2025,24,05.09.2029,❌,11.97
+IPN-XD063606,30016369,External damage major inspection,05.09.2025,24,05.09.2031,❌,11.97
+IPN-XD063606,30016369,External damage major inspection,05.09.2025,24,05.09.2033,❌,11.97
+IPN-XD063606,30016369,External damage major inspection,05.09.2025,24,05.09.2035,❌,11.97
+IPN-NG065210,30015005,UTC + External damage major inspection,10.09.2026,48,05.09.2034,❌,24.86
+IPN-NG065210,30015005,UTC + External damage major inspection,10.09.2026,48,05.09.2030,✅,24.86
+IPN-NG065210,30015006,External damage major inspection,25.02.2025,30,05.09.2027,✅,24.86
+IPN-NG065210,30015006,External damage major inspection,25.02.2025,30,05.03.2030,❌,24.86
+IPN-NG065210,30015006,External damage major inspection,25.02.2025,30,05.09.2032,❌,24.86
+IPN-NG065210,30015006,External damage major inspection,25.02.2025,30,05.03.2035,❌,24.86
+IPN-NG065210,30015006,External damage major inspection,25.02.2025,30,05.09.2037,❌,24.86
+IPN-FG061204,30016119,External damage major inspection,05.03.2025,30,05.09.2027,✅,19.58
+IPN-FG061204,30016119,External damage major inspection,05.03.2025,30,05.03.2030,❌,19.58
+IPN-FG061204,30016119,External damage major inspection,05.03.2025,30,05.09.2032,❌,19.58
+IPN-FG061204,30016119,External damage major inspection,05.03.2025,30,05.03.2035,❌,19.58

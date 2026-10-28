@@ -205,6 +205,18 @@ def latest_completion_date(calls: Sequence[Sequence[str]]) -> str:
     return format_sap_date(best) if best else ""
 
 
+IP10_FONT = "Tw Cen MT"
+IP10_FONT_SIZE = 10
+PLAN_COLUMNS = (
+    "Inspection Plan",
+    "Completion Date",
+    "Due Packages",
+    "PlanDate",
+    "Checks",
+    "Seconds",
+)
+
+
 def write_csv(path: Path, rows: Sequence[PlanDateResult]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -212,23 +224,56 @@ def write_csv(path: Path, rows: Sequence[PlanDateResult]) -> Path:
     except PermissionError:
         log.warning("Could not overwrite %s; it is open elsewhere.", path.name)
         raise
+    write_plan_workbook(
+        path.with_suffix(".xlsx"),
+        [
+            [
+                row.plan,
+                row.completion_date,
+                row.due_packages,
+                row.plan_date,
+                row.check,
+                row.seconds,
+            ]
+            for row in rows
+        ],
+    )
     log.info("Wrote %d row(s) to %s", len(rows), path)
+    return path
+
+
+def write_plan_workbook(
+    path: Path,
+    rows: Sequence[Sequence[str]],
+    headers: Sequence[str] = PLAN_COLUMNS,
+    column_widths: Sequence[int] = (22, 18, 16, 14, 12, 12),
+    sheet_name: str = "IP10",
+) -> Path:
+    """Sheet in Tw Cen MT 10. A locked workbook does not fail the CSV."""
+    from .xlsx import write
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        write(
+            headers=headers,
+            rows=rows,
+            destination=path,
+            sheet_name=sheet_name,
+            column_widths=column_widths,
+            font_name=IP10_FONT,
+            font_size=IP10_FONT_SIZE,
+        )
+    except PermissionError:
+        log.warning("Could not overwrite %s; it is open elsewhere.", path.name)
+        return path
+    log.info("Wrote %s in %s %s", path.name, IP10_FONT, IP10_FONT_SIZE)
     return path
 
 
 def _write_csv(path: Path, rows: Sequence[PlanDateResult]) -> None:
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(
-            [
-                "Inspection Plan",
-                "Completion Date",
-                "Due Packages",
-                "PlanDate",
-                "Checks",
-                "Seconds",
-            ]
-        )
+        writer.writerow(PLAN_COLUMNS)
         for row in rows:
             writer.writerow(
                 [

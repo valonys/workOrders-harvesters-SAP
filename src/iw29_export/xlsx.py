@@ -44,49 +44,28 @@ _WORKBOOK_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>"""
 
-_STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/></numFmts>
-<fonts count="2">
-<font><sz val="11"/><name val="Calibri"/></font>
-<font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font>
-</fonts>
-<fills count="3">
-<fill><patternFill patternType="none"/></fill>
-<fill><patternFill patternType="gray125"/></fill>
-<fill><patternFill patternType="solid"><fgColor rgb="FF1F4E79"/><bgColor indexed="64"/></patternFill></fill>
-</fills>
-<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
-<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="4">
-<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
-<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>
-<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
-<xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
-</cellXfs>
-</styleSheet>"""
-
-
 def write(
     headers: Sequence[str],
     rows: Sequence[Sequence[Any]],
     destination: Path,
     sheet_name: str = "Sheet1",
     column_widths: Optional[Sequence[float]] = None,
+    font_name: str = "Calibri",
+    font_size: int = 11,
 ) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     width = len(headers)
     last_cell = f"{column_letter(max(width, 1))}{len(rows) + 1}"
 
     sheet_xml = _sheet_xml(headers, rows, last_cell, column_widths)
-    workbook_xml = _workbook_xml(sheet_name)
+    workbook_xml = _workbook_xml(sheet_name, last_cell)
 
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", _CONTENT_TYPES)
         archive.writestr("_rels/.rels", _ROOT_RELS)
         archive.writestr("xl/workbook.xml", workbook_xml)
         archive.writestr("xl/_rels/workbook.xml.rels", _WORKBOOK_RELS)
-        archive.writestr("xl/styles.xml", _STYLES)
+        archive.writestr("xl/styles.xml", _styles_xml(font_name, font_size))
         archive.writestr("xl/worksheets/sheet1.xml", sheet_xml)
     return destination
 
@@ -102,14 +81,53 @@ def column_letter(index: int) -> str:
     return letters
 
 
-def _workbook_xml(sheet_name: str) -> str:
+def _workbook_xml(sheet_name: str, last_cell: str) -> str:
+    # A filter without this defined name makes Excel repair the file on open.
+    # Saving that repaired copy recalculates every open workbook.
+    letters = "".join(char for char in last_cell if char.isalpha())
+    digits = "".join(char for char in last_cell if char.isdigit()) or "1"
+    quoted = safe_sheet_name(sheet_name).replace("'", "''")
+    filter_ref = f"'{quoted}'!$A$1:${letters}${digits}"
     return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<bookViews><workbookView xWindow="0" yWindow="0" '
+        'windowWidth="24000" windowHeight="12000" activeTab="0"/></bookViews>'
         f'<sheets><sheet name="{_escape(safe_sheet_name(sheet_name))}" sheetId="1" r:id="rId1"/></sheets>'
+        "<definedNames>"
+        '<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'
+        f"{_escape(filter_ref)}</definedName>"
+        "</definedNames>"
         "</workbook>"
     )
+
+
+def _styles_xml(font_name: str, font_size: int) -> str:
+    size = int(font_size)
+    name = _escape(font_name)
+    return f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/></numFmts>
+<fonts count="2">
+<font><sz val="{size}"/><name val="{name}"/></font>
+<font><b/><color rgb="FFFFFFFF"/><sz val="{size}"/><name val="{name}"/></font>
+</fonts>
+<fills count="3">
+<fill><patternFill patternType="none"/></fill>
+<fill><patternFill patternType="gray125"/></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF1F4E79"/><bgColor indexed="64"/></patternFill></fill>
+</fills>
+<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="4">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/>
+<xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>"""
 
 
 def _sheet_xml(
@@ -124,6 +142,7 @@ def _sheet_xml(
         f'<dimension ref="A1:{last_cell}"/>',
         '<sheetViews><sheetView tabSelected="1" workbookViewId="0">'
         '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+        '<selection pane="bottomLeft" activeCell="A2" sqref="A2"/>'
         "</sheetView></sheetViews>",
         '<sheetFormatPr defaultRowHeight="15"/>',
     ]

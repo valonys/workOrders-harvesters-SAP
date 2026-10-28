@@ -27,6 +27,8 @@ COMMANDS = (
     "iw38",
     "iw38-kpi",
     "ip10",
+    "ip10-internal",
+    "ip02",
     "correct-item-class",
     "sp-attachments",
     "archive",
@@ -46,6 +48,8 @@ commands:
   iw22-lookup         rebuild per-FPSO Excel lists with Scenario summaries
   iw38                harvest IW39 order lists for the configured PG2026 variants
   ip10                next IP10 PlanDate for each maintenance plan in a text list
+  ip10-internal       IP02 item calls for intrusive or internal items; csv plus item log
+  ip02                IP02 calls for every item, one plan or two; csv plus item log
   iw38-kpi            rebuild Performance/Backlog KPI workbook from the latest harvest
   correct-item-class  remap Campaign WOs that were stored as Pressure Vessel (VII)
   sp-attachments      search SharePoint for Fame+ tags and harvest/merge documents
@@ -130,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--list",
         type=Path,
         dest="ip10_list",
-        help="ip10 only: maintenance plan list (.txt, one id per line)",
+        help="ip10 / ip10-internal / ip02: maintenance plan list (.txt, one id per line)",
     )
     parser.add_argument(
         "--orders",
@@ -191,6 +195,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "iw38": _command_iw38,
         "iw38-kpi": _command_iw38_kpi,
         "ip10": _command_ip10,
+        "ip10-internal": _command_ip10_internal,
+        "ip02": _command_ip02,
         "correct-item-class": _command_correct_item_class,
         "sp-attachments": _command_sp_attachments,
         "archive": _command_archive,
@@ -415,6 +421,50 @@ def _command_ip10(config: Config, args: argparse.Namespace) -> int:
         detail = f" ({row.detail})" if row.detail else ""
         print(
             f"  {row.plan},{row.completion_date},{row.due_packages},"
+            f"{row.plan_date},{row.check},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ip10_internal(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10_internal
+
+    list_path = args.ip10_list or ip10_internal.DEFAULT_LIST
+    out_path = args.out or ip10_internal.DEFAULT_OUT
+    log_path = (
+        out_path.with_name("ip10_internal_maintenance_items.txt")
+        if args.out
+        else ip10_internal.DEFAULT_LOG
+    )
+    rows = ip10_internal.run(config, list_path, out_path, log_path=log_path)
+    print(
+        f"IP10 internal: {len(rows)} upcoming call(s) -> {out_path}; items -> {log_path}"
+    )
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.completion_date},{row.due_packages},"
+            f"{row.plan_date},{row.check},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ip02(config: Config, args: argparse.Namespace) -> int:
+    from . import ip02
+
+    list_path = args.ip10_list or ip02.DEFAULT_LIST
+    out_path = args.out or ip02.DEFAULT_OUT
+    log_path = (
+        out_path.with_name("ip02_maintenance_items.txt")
+        if args.out
+        else ip02.DEFAULT_LOG
+    )
+    rows = ip02.run(config, list_path, out_path, log_path=log_path)
+    print(f"IP02: {len(rows)} row(s) -> {out_path}; items -> {log_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.item},{row.completion_date},{row.due_packages},"
             f"{row.plan_date},{row.check},{row.seconds}{detail}"
         )
     return 0
