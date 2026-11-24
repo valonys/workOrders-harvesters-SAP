@@ -24,6 +24,8 @@ from typing import List, Optional, Sequence, Tuple
 
 from .config import PROJECT_ROOT, Config
 from .credentials import resolve
+from .errors import ExportError
+from .files import deliver
 from .ip10 import (
     _elapsed_seconds,
     latest_completion_date,
@@ -119,14 +121,17 @@ def rows_for_plan_item(
 def write_csv(path: Path, rows: Sequence[Ip02Row]) -> Path:
     """CSV is the file to open. The workbook beside it is Tw Cen MT 10."""
     csv_path = path if path.suffix.lower() == ".csv" else path.with_suffix(".csv")
-    csv_path.parent.mkdir(parents=True, exist_ok=True)
     table_rows = [_table_row(row) for row in rows]
-    try:
-        with csv_path.open("w", encoding="utf-8-sig", newline="") as handle:
+
+    def _produce(staged: Path) -> None:
+        with staged.open("w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.writer(handle)
             writer.writerow(COLUMNS)
             writer.writerows(table_rows)
-    except PermissionError:
+
+    try:
+        deliver(csv_path, _produce)
+    except (PermissionError, ExportError):
         log.warning("Could not overwrite %s; it is open elsewhere.", csv_path.name)
         raise
     log.info("Wrote %d row(s) to %s", len(rows), csv_path)

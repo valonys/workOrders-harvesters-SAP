@@ -23,8 +23,12 @@ GUI_HARVESTS: Tuple[Tuple[str, str], ...] = (
     ("run", "IW29"),
     ("iw38", "IW39"),
     ("ip10", "IP10"),
+    ("ip10-middle", "IP10"),
+    ("ip10-called", "IP10 and IW38"),
+    ("ip10-wo", "IP10"),
     ("ip10-internal", "IP02"),
     ("ip02", "IP02"),
+    ("ih06", "IH06"),
     ("iw22-attachments", "IW22"),
     ("inspect", "the configured transaction"),
 )

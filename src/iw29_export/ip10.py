@@ -15,11 +15,12 @@ import time
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from .config import PROJECT_ROOT, Config
 from .credentials import resolve
 from .errors import ConfigError, ExportError, SapError
+from .files import deliver
 from .logging_setup import get_logger
 from .sap import SapGui, SapSession, relative_id
 
@@ -27,6 +28,7 @@ log = get_logger("ip10")
 
 DEFAULT_LIST = PROJECT_ROOT / "data" / "ip10_maintenance_plans.txt"
 DEFAULT_OUT = PROJECT_ROOT / "data" / "ip10_plan_dates.csv"
+DEFAULT_MIDDLE_OUT = PROJECT_ROOT / "data" / "ip10_middle_dates.csv"
 
 _SAP_DATE = re.compile(r"^(\d{2})\.(\d{2})\.(\d{4})$")
 _PLAN_MAX = 60
@@ -131,6 +133,29 @@ def plan_call(calls: Sequence[Sequence[str]], today: date) -> Optional[Sequence[
     return best
 
 
+def middle_plan_call(calls: Sequence[Sequence[str]], today: date) -> Optional[Sequence[str]]:
+    """One open call whose PlanDate is in today's calendar year.
+
+    The earliest date still on or after today wins. When every open call this
+    year is already on or before today, the latest of those is kept. A date in
+    any other year is ignored, including the next year's call.
+    """
+    in_year: List[Tuple[date, Sequence[str]]] = []
+    for call in calls:
+        if "complete" in (call[1] or "").lower():
+            continue
+        parsed = parse_sap_date(call[0] if call else "")
+        if parsed is None or parsed.year != today.year:
+            continue
+        in_year.append((parsed, call))
+    if not in_year:
+        return None
+    upcoming = [item for item in in_year if item[0] >= today]
+    pool = upcoming or in_year
+    pool.sort(key=lambda item: item[0])
+    return pool[0][1] if upcoming else pool[-1][1]
+
+
 def next_plan_date(calls: Sequence[Sequence[str]], today: date) -> str:
     """Earliest PlanDate on or after today whose status is not Complete.
 
@@ -218,10 +243,9 @@ PLAN_COLUMNS = (
 
 
 def write_csv(path: Path, rows: Sequence[PlanDateResult]) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        _write_csv(path, rows)
-    except PermissionError:
+        deliver(path, lambda staged: _write_csv(staged, rows))
+    except (PermissionError, ExportError):
         log.warning("Could not overwrite %s; it is open elsewhere.", path.name)
         raise
     write_plan_workbook(
@@ -252,18 +276,20 @@ def write_plan_workbook(
     """Sheet in Tw Cen MT 10. A locked workbook does not fail the CSV."""
     from .xlsx import write
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
+    def _produce(staged: Path) -> None:
         write(
             headers=headers,
             rows=rows,
-            destination=path,
+            destination=staged,
             sheet_name=sheet_name,
             column_widths=column_widths,
             font_name=IP10_FONT,
             font_size=IP10_FONT_SIZE,
         )
-    except PermissionError:
+
+    try:
+        deliver(path, _produce)
+    except (PermissionError, ExportError):
         log.warning("Could not overwrite %s; it is open elsewhere.", path.name)
         return path
     log.info("Wrote %s in %s %s", path.name, IP10_FONT, IP10_FONT_SIZE)
@@ -293,11 +319,13 @@ def run(
     out_path: Path,
     today: Optional[date] = None,
     password: Optional[str] = None,
+    choose: Optional[Callable[[Sequence[Sequence[str]], date], Optional[Sequence[str]]]] = None,
 ) -> List[PlanDateResult]:
     plans = load_plans(list_path)
     as_of = today or date.today()
+    picker = choose or plan_call
     if config.runtime.mock:
-        rows = [_mock_row(plan, as_of) for plan in plans]
+        rows = [_mock_row(plan, as_of, choose=picker) for plan in plans]
         write_csv(out_path, rows)
         return rows
 
@@ -310,9 +338,9 @@ def run(
             started = time.perf_counter()
             try:
                 calls = _read_plan(session, plan)
-                fields = _result_fields(calls, as_of)
+                fields = _result_fields(calls, as_of, choose=picker)
                 chosen, completed, due, check = fields
-                detail = "" if chosen else "no upcoming PlanDate"
+                detail = "" if chosen else _empty_detail(picker)
                 seconds = _elapsed_seconds(started)
                 log.info(
                     "%s -> plan %s, completed %s, due %s, check %s, %ss (%d call(s))",
@@ -352,26 +380,56 @@ def _elapsed_seconds(started: float) -> str:
     return f"{time.perf_counter() - started:.2f}"
 
 
-def _result_fields(calls: Sequence[Sequence[str]], today: date) -> Tuple[str, str, str, str]:
-    chosen = next_plan_date(calls, today)
+def _empty_detail(choose: Callable) -> str:
+    if choose is middle_plan_call:
+        return "no PlanDate in the current year"
+    return "no upcoming PlanDate"
+
+
+def _result_fields(
+    calls: Sequence[Sequence[str]],
+    today: date,
+    choose: Callable[[Sequence[Sequence[str]], date], Optional[Sequence[str]]] = plan_call,
+) -> Tuple[str, str, str, str]:
+    chosen_row = choose(calls, today)
+    chosen = chosen_row[0] if chosen_row else ""
     completed = latest_completion_date(calls)
-    due = due_packages_for(calls, today)
+    due = ""
+    if chosen_row and len(chosen_row) > 3:
+        due = _normalize_due_packages(chosen_row[3])
     return chosen, completed, due, schedule_check(completed, due, chosen)
 
 
-def _mock_row(plan: str, today: date) -> PlanDateResult:
+def _mock_row(
+    plan: str,
+    today: date,
+    choose: Callable[[Sequence[Sequence[str]], date], Optional[Sequence[str]]] = plan_call,
+) -> PlanDateResult:
     """Stable demo calls so a list run can be checked without SAP."""
     year = today.year
-    calls = [
-        (f"01.01.{year - 6}", "New start Complete", f"15.01.{year - 6}", "12"),
-        (f"14.02.{year - 4}", "New start Complete", f"27.02.{year - 4}", "24"),
-        (f"15.08.{year + 3}", "New start Hold", "", "84"),
-        (f"15.02.{year + 7}", "Scheduled Hold", "", "48"),
-    ]
-    if plan.upper().endswith("0"):
-        calls = [(f"14.02.{year - 4}", "New start Complete", f"27.02.{year - 4}", "24")]
+    if choose is middle_plan_call:
+        calls: List[CallRow] = [
+            (f"14.02.{year - 1}", "New start Complete", f"27.02.{year - 1}", "12"),
+            (f"15.03.{year}", "Scheduled Hold", "", "12"),
+            (f"20.12.{year}", "Scheduled Hold", "", "24"),
+            (f"15.08.{year + 1}", "Scheduled Hold", "", "36"),
+        ]
+        if plan.upper().endswith("0"):
+            calls = [
+                (f"14.02.{year - 1}", "New start Complete", f"27.02.{year - 1}", "12"),
+                (f"15.08.{year + 1}", "Scheduled Hold", "", "36"),
+            ]
+    else:
+        calls = [
+            (f"01.01.{year - 6}", "New start Complete", f"15.01.{year - 6}", "12"),
+            (f"14.02.{year - 4}", "New start Complete", f"27.02.{year - 4}", "24"),
+            (f"15.08.{year + 3}", "New start Hold", "", "84"),
+            (f"15.02.{year + 7}", "Scheduled Hold", "", "48"),
+        ]
+        if plan.upper().endswith("0"):
+            calls = [(f"14.02.{year - 4}", "New start Complete", f"27.02.{year - 4}", "24")]
     started = time.perf_counter()
-    chosen, completed, due, check = _result_fields(calls, today)
+    chosen, completed, due, check = _result_fields(calls, today, choose=choose)
     return PlanDateResult(
         plan=plan,
         plan_date=chosen,

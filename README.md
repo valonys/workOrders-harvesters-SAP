@@ -195,8 +195,12 @@ in this project that returns the same variant, ALV layout, or GOS files.
 | `run` | IW29 | SAP GUI Scripting |
 | `iw38` | IW39 | SAP GUI Scripting |
 | `ip10` | IP10 | SAP GUI Scripting |
+| `ip10-middle` | IP10 | SAP GUI Scripting |
+| `ip10-called` | IP10, then IW38 | SAP GUI Scripting |
+| `ip10-wo` | IP10 | SAP GUI Scripting |
 | `ip10-internal` | IP02 | SAP GUI Scripting |
 | `ip02` | IP02 | SAP GUI Scripting |
+| `ih06` | IH06 | SAP GUI Scripting |
 | `iw22-attachments` | IW22 | SAP GUI Scripting |
 | `inspect` | configured transaction | SAP GUI Scripting |
 | `iw38-kpi`, `correct-item-class`, `iw22-lookup`, `iw22-merge-pdfs`, `archive` | none | local files |

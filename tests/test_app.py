@@ -138,6 +138,24 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 config.with_overrides(**{"export.mode": "csv"})
 
+    def test_plan_reports_folder_names_the_csv(self):
+        cfg = load_config_from_text(
+            "[plan_reports]\nfolder = 'C:\\\\share\\\\ip02_ip10'\n"
+        )
+        from iw29_export.ip02 import DEFAULT_OUT as IP02_OUT
+        from iw29_export.ip10 import DEFAULT_OUT
+
+        folder = Path(r"C:\share\ip02_ip10")
+        self.assertEqual(cfg.plan_report_path(DEFAULT_OUT), folder / "ip10_plan_dates.csv")
+        self.assertEqual(cfg.plan_report_path(IP02_OUT), folder / "ip02_plan_dates.csv")
+
+    def test_plan_reports_folder_defaults_to_project_data(self):
+        from iw29_export.ip10 import DEFAULT_OUT
+
+        cfg = load_config_from_text("")
+        self.assertIsNone(cfg.plan_reports.folder)
+        self.assertEqual(cfg.plan_report_path(DEFAULT_OUT), DEFAULT_OUT)
+
     def test_filename_pattern_renders(self):
         with tempfile.TemporaryDirectory() as scratch:
             config = Config.load(_write_config(Path(scratch)))
@@ -581,6 +599,29 @@ class Ip10LookaheadTests(unittest.TestCase):
         self.assertEqual(history.due_packages, "")
         self.assertEqual(history.check, "")
 
+    def test_middle_date_stays_inside_the_current_year(self):
+        from datetime import date
+
+        from iw29_export.ip10 import middle_plan_call
+
+        today = date(2026, 11, 9)
+        calls = [
+            ("15.03.2025", "Scheduled Hold", "", "12"),
+            ("15.03.2026", "Scheduled Hold", "", "12"),
+            ("20.12.2026", "Scheduled Hold", "", "24"),
+            ("15.08.2027", "Scheduled Hold", "", "36"),
+        ]
+        self.assertEqual(middle_plan_call(calls, today)[0], "20.12.2026")
+        overdue = [
+            ("15.03.2026", "Scheduled Hold", "01.03.2026", "12"),
+            ("15.08.2027", "Scheduled Hold", "", "36"),
+        ]
+        self.assertEqual(middle_plan_call(overdue, today)[0], "15.03.2026")
+        self.assertEqual(middle_plan_call([("09.11.2026", "Hold", "", "12")], today)[0], "09.11.2026")
+        self.assertIsNone(middle_plan_call([("15.08.2027", "Hold", "", "36")], today))
+        completed = [("15.06.2026", "New start Complete", "20.06.2026", "12")]
+        self.assertIsNone(middle_plan_call(completed, today))
+
 
 class _FakeChildren:
     def __init__(self, nodes):
@@ -872,6 +913,335 @@ class Ip02Tests(unittest.TestCase):
         self.assertTrue(table._row.selected)
         self.assertTrue(cell.focused)
         self.assertEqual(cell.caretPosition, 0)
+
+
+class _AbnumCell:
+    def __init__(self, visible_row: int):
+        self.Name = "RMIPM-ABNUM"
+        self.Id = f"wnd[0]/usr/tblSAPLIWP3TCTRL_0121/txtRMIPM-ABNUM[0,{visible_row}]"
+        self.caretPosition = None
+        self.focused = False
+
+    def setFocus(self):
+        self.focused = True
+
+
+class Ip10WoTests(unittest.TestCase):
+    def test_every_called_status_opens_the_order(self):
+        from iw29_export.ip10_called import disposition
+        from iw29_export.ip10_wo import opens_work_order
+
+        for status in ("New start  Called", "Scheduled  Called", "Schedule Called"):
+            self.assertTrue(opens_work_order(status), status)
+            self.assertEqual(disposition("03.01.2027", status), "call", status)
+        for status in ("New start  Complete", "Scheduled  Complete", "Scheduled  Hold", ""):
+            self.assertFalse(opens_work_order(status), status)
+
+    def test_only_2027_rows_that_are_not_called_are_released(self):
+        from iw29_export.ip10_wo import needs_release
+
+        self.assertTrue(needs_release("15.09.2027", "New start Hold"))
+        self.assertTrue(needs_release("15.03.2027", "New start"))
+        self.assertFalse(needs_release("15.08.2026", "Scheduled Hold"))
+        self.assertFalse(needs_release("04.01.2027", "Schedule Called"))
+        self.assertFalse(needs_release("04.01.2027", "Scheduled Complete"))
+        self.assertFalse(needs_release("04.01.2027", "Skipped"))
+
+    def test_mock_releases_2027_holds_and_reads_every_order(self):
+        from iw29_export.ip10_wo import run
+
+        config = load_config_from_text("[runtime]\nmock = true\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            listing = folder / "plans.txt"
+            listing.write_text("ACLVTES3130B\nACLVTES31300\n", encoding="utf-8")
+            out = folder / "ip10_wo_orders.csv"
+            rows = run(config, listing, out)
+            text = out.read_text(encoding="utf-8-sig")
+            workbook = zipfile.ZipFile(out.with_suffix(".xlsx")).read("xl/workbook.xml").decode("utf-8")
+        self.assertEqual(
+            [(row.plan, row.plan_date) for row in rows],
+            [
+                ("ACLVTES3130B", "04.01.2027"),
+                ("ACLVTES3130B", "15.09.2027"),
+                ("ACLVTES3130B", "01.11.2027"),
+                ("ACLVTES3130B", "15.03.2027"),
+                ("ACLVTES31300", "01.06.2026"),
+            ],
+        )
+        self.assertEqual(
+            [row.order for row in rows],
+            ["40000004", "73250005", "40000006", "73250007", "40000000"],
+        )
+        self.assertNotIn("15.08.2026", text)
+        self.assertNotIn("Hold", text)
+        self.assertTrue(text.startswith("Inspection Plan,PlanDate,Packages,Work Order,Seconds"))
+        self.assertIn("IP10 WO", workbook)
+
+
+class Ip10CalledTests(unittest.TestCase):
+    def test_only_2027_schedule_called_rows_qualify(self):
+        from iw29_export.ip10_called import disposition, keep_call
+
+        self.assertTrue(keep_call("04.01.2027", "Schedule Called"))
+        self.assertTrue(keep_call("01.11.2027", "Scheduled Called"))
+        self.assertTrue(keep_call("04.01.2027", "SCHEDULE CALLED"))
+        self.assertFalse(keep_call("01.06.2026", "Schedule Called"))
+        self.assertFalse(keep_call("15.09.2027", "Scheduled Hold"))
+        self.assertTrue(keep_call("03.01.2027", "New start  Called"))
+        self.assertFalse(keep_call("", "Schedule Called"))
+        self.assertEqual(disposition("04.01.2027", "Schedule Called"), "call")
+        self.assertEqual(disposition("04.01.2027", "Released"), "call")
+        self.assertEqual(disposition("15.03.2027", "New start"), "release")
+        self.assertEqual(disposition("15.03.2027", "Not released"), "release")
+        self.assertEqual(disposition("15.09.2027", "Scheduled Hold"), "release")
+        self.assertEqual(disposition("15.09.2027", "New start Hold"), "release")
+        self.assertEqual(disposition("15.09.2027", "New start Complete"), "")
+        self.assertEqual(disposition("01.06.2026", "Scheduled Hold"), "")
+
+    def test_iw38_orders_fill_only_the_released_rows(self):
+        from iw29_export.ip10_called import CalledRow, assign_orders
+
+        rows = [
+            CalledRow("ACLVTES3130B", "04.01.2027", "36", "4001", "Called"),
+            CalledRow("ACLVTES3130B", "15.03.2027", "12", "", "Released"),
+            CalledRow("CLVOBJZ8660A", "07.01.2027", "24", "", "Released"),
+        ]
+        assign_orders(
+            rows,
+            [
+                ("ACLVTES3130B", "15.03.2027", "73251210"),
+                ("CLVOBJZ8660A", "01.01.2026", "70000001"),
+                ("CLVOBJZ8660A", "", "70000002"),
+            ],
+        )
+        self.assertEqual(rows[0].order, "4001")
+        self.assertEqual(rows[1].order, "73251210")
+        self.assertEqual(rows[2].order, "")
+        lone = [CalledRow("CLBUOYCOMPC6", "07.01.2027", "30", "", "Released")]
+        assign_orders(lone, [("", "", "73259999")])
+        self.assertEqual(lone[0].order, "73259999")
+
+    def test_mock_writes_the_2027_called_orders(self):
+        from iw29_export.ip10_called import run
+
+        config = load_config_from_text("[runtime]\nmock = true\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            listing = folder / "plans.txt"
+            listing.write_text("ACLVTES3130B\nACLVTES31300\n", encoding="utf-8")
+            out = folder / "ip10_called_orders.csv"
+            rows = run(config, listing, out)
+            text = out.read_text(encoding="utf-8-sig")
+            workbook = zipfile.ZipFile(out.with_suffix(".xlsx")).read("xl/workbook.xml").decode("utf-8")
+            styles = zipfile.ZipFile(out.with_suffix(".xlsx")).read("xl/styles.xml").decode("utf-8")
+        self.assertEqual(
+            [row.plan_date for row in rows],
+            ["04.01.2027", "15.09.2027", "01.11.2027", "15.03.2027"],
+        )
+        self.assertEqual([row.packages for row in rows], ["36", "48", "36", "12"])
+        self.assertEqual(
+            [row.order for row in rows],
+            ["40000004", "73250005", "40000006", "73250007"],
+        )
+        self.assertEqual(
+            [row.action for row in rows],
+            ["Called", "Released", "Called", "Released"],
+        )
+        self.assertTrue(all(row.plan == "ACLVTES3130B" for row in rows))
+        self.assertEqual(rows[0].seconds, rows[1].seconds)
+        self.assertGreaterEqual(float(rows[0].seconds), 0)
+        self.assertTrue(
+            text.startswith("Inspection Plan,PlanDate,Packages,Work Order,Action,Seconds")
+        )
+        self.assertNotIn("15.08.2026", text)
+        self.assertIn("15.09.2027", text)
+        self.assertIn("IP10 Called", workbook)
+        self.assertIn('name val="Tw Cen MT"', styles)
+
+    def test_read_plan_opens_only_the_matching_rows(self):
+        from unittest import mock
+
+        from iw29_export import ip10_called
+
+        calls = [
+            ip10_called.ScheduleCall(1, "15.08.2026", "Scheduled Hold", "24"),
+            ip10_called.ScheduleCall(4, "04.01.2027", "Schedule Called", "36"),
+            ip10_called.ScheduleCall(5, "15.09.2027", "New start Hold", "48"),
+            ip10_called.ScheduleCall(6, "01.11.2027", "Scheduled Called", "3 YR"),
+            ip10_called.ScheduleCall(8, "15.03.2027", "New start", "12"),
+            ip10_called.ScheduleCall(9, "20.04.2027", "Scheduled Hold", "24"),
+        ]
+        with mock.patch.object(ip10_called, "_open_plan"), \
+                mock.patch.object(ip10_called, "_read_schedule", return_value=calls), \
+                mock.patch.object(ip10_called, "_open_order", side_effect=["4001", "4006"]) as open_order, \
+                mock.patch.object(ip10_called, "_release_call") as release:
+            rows = ip10_called._read_plan(object(), "ACLVTES3130B")
+        self.assertEqual([call.args[2] for call in open_order.call_args_list], [4, 6])
+        self.assertEqual([call.args[2] for call in release.call_args_list], [5, 8, 9])
+        self.assertEqual(
+            [row.plan_date for row in rows],
+            ["04.01.2027", "15.09.2027", "01.11.2027", "15.03.2027", "20.04.2027"],
+        )
+        self.assertEqual(
+            [row.action for row in rows],
+            ["Called", "Released", "Called", "Released", "Released"],
+        )
+        self.assertEqual([row.order for row in rows], ["4001", "", "4006", "", ""])
+        self.assertEqual(rows[2].packages, "36")
+
+    def test_select_focuses_the_call_number_before_calls(self):
+        from unittest import mock
+
+        from iw29_export import ip10_called
+
+        cell = _AbnumCell(visible_row=0)
+        table = _OverviewTable(cell, position=0)
+        session = _FakeSession(None)
+        with mock.patch.object(ip10_called, "_schedule_table", return_value=table):
+            selected = ip10_called._select_call_row(session, 4)
+        self.assertTrue(selected)
+        self.assertTrue(table._row.selected)
+        self.assertTrue(cell.focused)
+        self.assertEqual(cell.caretPosition, 0)
+
+    def test_work_order_is_the_number_beside_the_wpm_type(self):
+        from iw29_export import ip10_called
+
+        class _Field:
+            def __init__(self, kind, name, text, suffix):
+                self.Type = kind
+                self.Name = name
+                self.Text = text
+                self.text = text
+                self.Id = f"wnd[0]/usr/subSUB_KOPF:SAPLCOIH:1102/{suffix}{name}"
+                self.Children = _FakeChildren([])
+
+        class _Status:
+            text = ""
+
+        class _Session(_FakeSession):
+            def status(self):
+                return _Status()
+
+            def window_title(self):
+                return "Display Planned Work Order 73251210: Central Header"
+
+        header = type("Header", (), {})()
+        header.Children = _FakeChildren(
+            [
+                _Field("GuiLabel", "CAUFVD-AUFNR", "Order", "lbl"),
+                _Field("GuiCTextField", "CAUFVD-AUART", "WPM", "ctxt"),
+                _Field("GuiTextField", "CAUFVD-AUFNR", "73251210", "txt"),
+            ]
+        )
+        self.assertEqual(ip10_called._read_order(_Session(header)), "73251210")
+
+    def test_visible_calls_use_the_absolute_row(self):
+        from iw29_export.ip10_called import _visible_calls
+
+        class _Cell:
+            def __init__(self, name, row, text):
+                self.Name = name
+                self.Text = text
+                self.Id = f"wnd[0]/usr/tblSAPLIWP3TCTRL_0121/txt{name}[1,{row}]"
+
+        table = type("Table", (), {})()
+        table.Children = _FakeChildren(
+            [
+                _Cell("RMIPM-NPLDA", 0, "04.01.2027"),
+                _Cell("TERMFELD2", 0, "Schedule Called"),
+                _Cell("TERMFELD3", 0, "36"),
+            ]
+        )
+        calls = _visible_calls(table, 4)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].absolute, 4)
+        self.assertEqual(calls[0].plan_date, "04.01.2027")
+        self.assertEqual(calls[0].scheduling_type, "Schedule Called")
+        self.assertEqual(calls[0].packages, "36")
+
+
+class Ih06Tests(unittest.TestCase):
+    def test_tags_skip_comments_and_wrap_the_search(self):
+        from iw29_export.errors import ExportError
+        from iw29_export.ih06 import load_tags, search_pattern
+
+        with tempfile.TemporaryDirectory() as scratch:
+            listing = Path(scratch) / "tags.txt"
+            listing.write_text(
+                "# valves\n"
+                "\n"
+                "OB-PCV-25355\n"
+                "ob-pcv-25355\n"
+                "*OB-XV-1*\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(load_tags(listing), ["OB-PCV-25355", "*OB-XV-1*"])
+            listing.write_text("# nothing\n", encoding="utf-8")
+            with self.assertRaises(ExportError):
+                load_tags(listing)
+        self.assertEqual(search_pattern("OB-PCV-25355"), "*OB-PCV-25355*")
+        self.assertEqual(search_pattern("*OB-XV-1*"), "*OB-XV-1*")
+        self.assertEqual(search_pattern("OB-XV-?"), "OB-XV-?")
+
+    def test_menu_prefers_maintenance_item_over_the_plan(self):
+        from iw29_export.ih06 import menu_to_open, pick_menu
+
+        leaves = [
+            ("wnd[0]/mbar/menu[5]/menu[0]", "Environment > Equipment"),
+            ("wnd[0]/mbar/menu[5]/menu[5]", "Environment > Maintenance item"),
+            ("wnd[0]/mbar/menu[5]/menu[6]", "Environment > Maintenance plan"),
+        ]
+        self.assertEqual(pick_menu(leaves)[0], "wnd[0]/mbar/menu[5]/menu[5]")
+        self.assertEqual(
+            menu_to_open([("id", "Goto > Something else")], recorded_present=True)[0],
+            "wnd[0]/mbar/menu[5]/menu[5]",
+        )
+
+    def test_verdict_is_yes_only_for_an_item_list(self):
+        from iw29_export.ih06 import verdict
+
+        self.assertEqual(
+            verdict("No objects were selected", [], 0, "Maintenance Item List", "IP18"),
+            ("No", "", "No objects were selected"),
+        )
+        self.assertEqual(
+            verdict("", ["IPN-GH063303", "IPN-GH063303"], 2, "Maintenance Item List", "IP18"),
+            ("Yes", "IPN-GH063303", ""),
+        )
+        self.assertEqual(
+            verdict("", [], 4, "Maintenance Item List", "IP18")[0],
+            "Yes",
+        )
+        self.assertEqual(
+            verdict("", [], 4, "Functional Location List", "IH06"),
+            ("", "", "still on the functional location list"),
+        )
+        self.assertEqual(
+            verdict("No functional location found", [], None, "Functional Location", "IH06")[0],
+            "No",
+        )
+
+    def test_mock_writes_yes_and_no(self):
+        from iw29_export.ih06 import run
+
+        config = load_config_from_text("[runtime]\nmock = true\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            listing = folder / "tags.txt"
+            listing.write_text("OB-PCV-25355\nOB-PCV-25350\n", encoding="utf-8")
+            out = folder / "ih06_inspection_plans.csv"
+            rows = run(config, listing, out)
+            text = out.read_text(encoding="utf-8-sig")
+            styles = zipfile.ZipFile(out.with_suffix(".xlsx")).read("xl/styles.xml").decode("utf-8")
+        self.assertEqual([row.has_plan for row in rows], ["Yes", "No"])
+        self.assertEqual(rows[0].plans, "IP-OB-PCV-25355")
+        self.assertEqual(rows[1].plans, "")
+        self.assertIn("no inspection plan", rows[1].detail)
+        self.assertIn('name val="Tw Cen MT"', styles)
+        self.assertTrue(text.startswith("Tag,Has Plan,Plans,Seconds,Detail"))
+        self.assertEqual(len(text.splitlines()), 3)
 
 
 if __name__ == "__main__":
