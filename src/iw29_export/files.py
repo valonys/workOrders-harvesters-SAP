@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
+from typing import Callable
 
 from .errors import ExportError
 from .logging_setup import get_logger
@@ -16,6 +18,23 @@ log = get_logger("files")
 # very unlikely to be uploaded before the rename lands.
 _TEMP_PREFIX = "~$"
 _TEMP_SUFFIX = ".tmp"
+
+
+def deliver(
+    destination: Path,
+    produce: Callable[[Path], None],
+    overwrite: bool = True,
+) -> Path:
+    """Build the file outside the synced folder, then publish the finished copy.
+
+    OneDrive uploads whatever it sees. Writing the csv or xlsx straight into
+    the SharePoint folder can sync a half-written zip. ``produce`` writes a
+    complete file; ``publish`` is what the synced folder receives.
+    """
+    with tempfile.TemporaryDirectory(prefix="iw29-") as tmp:
+        staged = Path(tmp) / destination.name
+        produce(staged)
+        return publish(staged, destination, overwrite=overwrite)
 
 
 def publish(source: Path, destination: Path, overwrite: bool = True) -> Path:

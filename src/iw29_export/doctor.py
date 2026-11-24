@@ -10,6 +10,7 @@ from typing import List, Optional
 
 from .config import Config
 from .logging_setup import get_logger
+from .sap_transport import headless_detail, probe
 
 log = get_logger("doctor")
 
@@ -45,6 +46,7 @@ def run(config: Config) -> List[Check]:
         checks.append(_saplogon(config))
         checks.append(_scripting_registry())
         checks.append(_credentials(config))
+        checks.append(_headless_transport())
 
     checks.append(_writable(config.export.folder, "Export folder"))
     checks.append(_onedrive(config.export.folder))
@@ -131,6 +133,11 @@ def _scripting_registry() -> Check:
             + "); untick the notification options for unattended runs",
         )
     return Check("SAP GUI scripting (client)", OK, "no attach warnings configured")
+
+
+def _headless_transport() -> Check:
+    """Report why the harvests are still SAP GUI Scripting. Never attempts a logon."""
+    return Check("Headless SAP", WARN, headless_detail(probe()))
 
 
 def _credentials(config: Config) -> Check:

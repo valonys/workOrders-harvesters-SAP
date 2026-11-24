@@ -198,3 +198,9 @@ max_results_per_tag = 50
 merge_pdfs = true
 merge_keep_parts = false
 limit = 0
+
+# ip10, ip10-middle, ip10-internal, ip10-called, ip10-wo, ip02, and ih06.
+# Blank keeps the csv and xlsx under <project>\data. A OneDrive path publishes
+# the finished pair into that synced SharePoint folder.
+[plan_reports]
+folder = ""

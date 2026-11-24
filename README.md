@@ -181,6 +181,35 @@ type, `STRNO` Functional Location, `QMTXT` Description, `QMNAM` Reported by,
 `ARBPL` Main work center; and the status checkboxes are `DY_OFN` Outstanding,
 `DY_IAR` In process, `DY_MAB` Completed, `DY_RST` Postponed.
 
+## Headless harvesting
+
+The SAP harvests are not headless. `check` reports the reason under
+**Headless SAP**. On this workstation the only working SAP interface is SAP GUI
+Scripting: `pyrfc` and the NetWeaver RFC SDK are not installed, and the RFC
+controls that ship with SAP GUI (`SAP.Functions`) cannot complete a silent
+logon to the SNC single-sign-on system. There is also no remote function module
+in this project that returns the same variant, ALV layout, or GOS files.
+
+| Command | Transaction | Transport |
+| --- | --- | --- |
+| `run` | IW29 | SAP GUI Scripting |
+| `iw38` | IW39 | SAP GUI Scripting |
+| `ip10` | IP10 | SAP GUI Scripting |
+| `ip10-middle` | IP10 | SAP GUI Scripting |
+| `ip10-called` | IP10, then IW38 | SAP GUI Scripting |
+| `ip10-wo` | IP10 | SAP GUI Scripting |
+| `ip10-internal` | IP02 | SAP GUI Scripting |
+| `ip02` | IP02 | SAP GUI Scripting |
+| `ih06` | IH06 | SAP GUI Scripting |
+| `iw22-attachments` | IW22 | SAP GUI Scripting |
+| `inspect` | configured transaction | SAP GUI Scripting |
+| `iw38-kpi`, `correct-item-class`, `iw22-lookup`, `iw22-merge-pdfs`, `archive` | none | local files |
+| `sp-attachments` | none | Microsoft Graph |
+| `sync-master` | none | Excel |
+
+The GUI drivers, selection criteria, filenames, and downstream steps are
+unchanged. Credentials stay in single sign-on or Windows Credential Manager.
+
 ## Scheduling
 
 ```powershell

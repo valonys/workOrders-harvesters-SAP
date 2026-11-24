@@ -289,6 +289,13 @@ class PowerBiConfig:
 
 
 @dataclass
+class PlanReportsConfig:
+    """Synced folder for the ip10 / ip02 / ih06 csv and xlsx. Blank keeps them in data/."""
+
+    folder: Optional[Path] = None
+
+
+@dataclass
 class RuntimeConfig:
     mock: bool = False
     log_folder: Optional[Path] = None
@@ -314,6 +321,7 @@ class Config:
         default_factory=SharePointAttachmentsConfig
     )
     powerbi: PowerBiConfig = field(default_factory=PowerBiConfig)
+    plan_reports: PlanReportsConfig = field(default_factory=PlanReportsConfig)
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
     source_path: Optional[Path] = None
 
@@ -335,6 +343,12 @@ class Config:
     @property
     def log_folder(self) -> Path:
         return self.runtime.log_folder or (PROJECT_ROOT / "logs")
+
+    def plan_report_path(self, default: Path) -> Path:
+        """Default csv for an ip10/ip02/ih06 command, under plan_reports.folder when set."""
+        if self.plan_reports.folder is None:
+            return default
+        return self.plan_reports.folder / default.name
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "Config":
@@ -366,6 +380,7 @@ class Config:
                 _section(data, "sharepoint_attachments", path)
             ),
             powerbi=_build_powerbi(_section(data, "powerbi", path)),
+            plan_reports=_build_plan_reports(_section(data, "plan_reports", path)),
             runtime=_build_runtime(_section(data, "runtime", path)),
             source_path=path,
         )
@@ -787,6 +802,13 @@ def _build_powerbi(raw: Dict[str, Any]) -> PowerBiConfig:
         open_timeout_s=_int(raw, "powerbi.open_timeout_s", 180),
         refresh_timeout_s=_int(raw, "powerbi.refresh_timeout_s", 600),
         publish_timeout_s=_int(raw, "powerbi.publish_timeout_s", 360),
+    )
+
+
+def _build_plan_reports(raw: Dict[str, Any]) -> PlanReportsConfig:
+    folder = _str(raw, "plan_reports.folder", "").strip()
+    return PlanReportsConfig(
+        folder=Path(folder).expanduser() if folder else None,
     )
 
 

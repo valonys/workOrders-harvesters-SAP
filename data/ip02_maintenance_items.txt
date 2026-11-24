@@ -1,0 +1,19 @@
+# Maintenance items identified by ip02.
+# Inspection Plan, Maintenance Item, Maintenance Item Text
+IPC-FG062220	30016112	External damage major inspection
+IPN-FG061601	30016121	Insp Group Line IPN-_FG-0616-01-B513
+IPN-NH068312	30015304	UTC + External damage major inspection
+IPN-NH068312	30015305	External damage major inspection
+IPN-NH063019	30015123	External damage major inspection
+IPN-NG065516	30015049	External damage major inspection
+IPN-GH063121	30014900	UTC + External damage major inspection
+IPN-GH063121	30014901	External damage major inspection
+IPN-NG065215	30015009	External damage major inspection
+IPN-NG065215	30015008	Non-Intrusive Major inspection
+IPN-NG065246	30015024	Non-Intrusive Major inspection
+IPN-NG065246	30015025	External damage major inspection
+IPN-FG062233	30016142	External damage major inspection
+IPN-XD063606	30016369	External damage major inspection
+IPN-NG065210	30015005	UTC + External damage major inspection
+IPN-NG065210	30015006	External damage major inspection
+IPN-FG061204	30016119	External damage major inspection
