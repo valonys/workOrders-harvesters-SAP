@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 import time
+import uuid
 from pathlib import Path
+from typing import Callable
 
 from .errors import ExportError
 from .logging_setup import get_logger
@@ -18,6 +21,23 @@ _TEMP_PREFIX = "~$"
 _TEMP_SUFFIX = ".tmp"
 
 
+def deliver(
+    destination: Path,
+    produce: Callable[[Path], None],
+    overwrite: bool = True,
+) -> Path:
+    """Build the file outside the synced folder, then publish the finished copy.
+
+    OneDrive uploads whatever it sees. Writing the csv or xlsx straight into
+    the SharePoint folder can sync a half-written zip. ``produce`` writes a
+    complete file; ``publish`` is what the synced folder receives.
+    """
+    with tempfile.TemporaryDirectory(prefix="iw29-") as tmp:
+        staged = Path(tmp) / destination.name
+        produce(staged)
+        return publish(staged, destination, overwrite=overwrite)
+
+
 def publish(source: Path, destination: Path, overwrite: bool = True) -> Path:
     """Copy into the synced folder under a temp name, then rename into place."""
     if not source.is_file():
@@ -27,19 +47,23 @@ def publish(source: Path, destination: Path, overwrite: bool = True) -> Path:
     if destination.exists() and not overwrite:
         destination = _next_free_name(destination)
 
-    staged = destination.parent / f"{_TEMP_PREFIX}{destination.name}{_TEMP_SUFFIX}"
-    _unlink_quietly(staged)
-    shutil.copy2(source, staged)
+    staged = destination.parent / (
+        f"{_TEMP_PREFIX}{destination.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}{_TEMP_SUFFIX}"
+    )
+    try:
+        shutil.copy2(source, staged)
 
-    expected = source.stat().st_size
-    actual = staged.stat().st_size
-    if expected != actual:
+        expected = source.stat().st_size
+        actual = staged.stat().st_size
+        if expected != actual:
+            raise ExportError(
+                f"Copy of {source.name} came out at {actual} bytes instead of {expected}."
+            )
+
+        _replace_with_retry(staged, destination)
+    except Exception:
         _unlink_quietly(staged)
-        raise ExportError(
-            f"Copy of {source.name} came out at {actual} bytes instead of {expected}."
-        )
-
-    _replace_with_retry(staged, destination)
+        raise
     log.info("Published %s (%s bytes)", destination, f"{actual:,}")
     return destination
 
