@@ -24,6 +24,7 @@ COMMANDS = (
     "iw22-attachments",
     "iw22-merge-pdfs",
     "iw22-lookup",
+    "iw22-cleanup",
     "iw38",
     "iw38-kpi",
     "correct-item-class",
@@ -43,6 +44,7 @@ commands:
   iw22-attachments    open each notification in IW22 and harvest its GOS attachment
   iw22-merge-pdfs     merge notif(1).pdf + (2).pdf + … into notif.pdf per batch folder
   iw22-lookup         rebuild per-FPSO Excel lists with Scenario summaries
+  iw22-cleanup        batch-update IW22 notification descriptions (VIQMEL-QMTXT)
   iw38                harvest IW39 order lists for the configured PG2026 variants
   iw38-kpi            rebuild Performance/Backlog KPI workbook from the latest harvest
   correct-item-class  remap Campaign WOs that were stored as Pressure Vessel (VII)
@@ -60,6 +62,8 @@ examples:
   iw29-export iw22-attachments           harvest attachments for the configured list
   iw29-export iw22-merge-pdfs --batch GIR
   iw29-export iw22-lookup                rebuild GIR/DAL/PAZ/CLV lookup + Scenario
+  iw29-export iw22-cleanup --dry-run     preview IW22 description updates without saving
+  iw29-export iw22-cleanup --list corrections.csv
   iw29-export iw38                       download configured IW38/IW39 variants
   iw29-export iw38 --variants CLV-PG2026 CLV-only harvest + KPI dataset refresh
   iw29-export iw38                       harvest GIR+DAL+PAZ+CLV + FPSO_wo_fact.csv
@@ -105,7 +109,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="skip syncing the master dashboard Open_NINC sheet",
     )
     parser.add_argument(
-        "--dry-run", action="store_true", help="archive command only: change nothing"
+        "--dry-run",
+        action="store_true",
+        help="archive / correct-item-class / iw22-cleanup: preview without saving changes",
     )
     parser.add_argument(
         "--execute",
@@ -117,6 +123,37 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         dest="batches",
         help="iw22-attachments only: run one FPSO batch (repeatable: GIR, DAL, PAZ, CLV)",
+    )
+    parser.add_argument(
+        "--list",
+        type=Path,
+        dest="list_path",
+        help="iw22-cleanup: input corrections file (.csv, .tsv, .txt, or .xlsx)",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        dest="limit",
+        help="iw22-cleanup: stop after N notifications (0 = all)",
+    )
+    parser.add_argument(
+        "--sheet",
+        default="",
+        dest="sheet",
+        help="iw22-cleanup: worksheet name when --list is an Excel workbook",
+    )
+    parser.add_argument(
+        "--check-current",
+        action="store_true",
+        dest="check_current",
+        help="iw22-cleanup: skip rows whose live SAP text differs from Expected Description",
+    )
+    parser.add_argument(
+        "--allow-truncate",
+        action="store_true",
+        dest="allow_truncate",
+        help="iw22-cleanup: truncate descriptions longer than 40 chars instead of failing",
     )
     parser.add_argument(
         "--variants",
@@ -180,6 +217,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "iw22-attachments": _command_iw22_attachments,
         "iw22-merge-pdfs": _command_iw22_merge_pdfs,
         "iw22-lookup": _command_iw22_lookup,
+        "iw22-cleanup": _command_iw22_cleanup,
         "iw38": _command_iw38,
         "iw38-kpi": _command_iw38_kpi,
         "correct-item-class": _command_correct_item_class,
@@ -373,6 +411,54 @@ def _command_iw22_lookup(config: Config, args: argparse.Namespace) -> int:
     names = ", ".join(p.name for p in result.paths) or result.path.name
     print(f"IW22 lookup: {result.row_count} notification(s) -> {names}")
     return 0
+
+
+def _plan_output(config: Config, args: argparse.Namespace, default: Path) -> Path:
+    """CSV path for batch commands. --out names a file (or folder) directly."""
+    chosen = getattr(args, "out", None)
+    if chosen:
+        target = Path(chosen).expanduser()
+        return (target / default.name) if target.is_dir() else target
+    return config.plan_report_path(default)
+
+
+def _command_iw22_cleanup(config: Config, args: argparse.Namespace) -> int:
+    from . import iw22_cleanup
+
+    list_path = args.list_path or iw22_cleanup.DEFAULT_LIST
+    out_path = _plan_output(config, args, iw22_cleanup.DEFAULT_OUT)
+    rows = iw22_cleanup.run(
+        config,
+        list_path,
+        out_path,
+        dry_run=bool(getattr(args, "dry_run", False)),
+        limit=int(getattr(args, "limit", 0) or 0),
+        sheet=str(getattr(args, "sheet", "") or ""),
+        check_current=bool(getattr(args, "check_current", False)),
+        allow_truncate=bool(getattr(args, "allow_truncate", False)),
+    )
+    counts = {
+        "updated": sum(1 for row in rows if row.status == "updated"),
+        "unchanged": sum(1 for row in rows if row.status == "unchanged"),
+        "dry-run": sum(1 for row in rows if row.status == "dry-run"),
+        "skipped": sum(1 for row in rows if row.status == "skipped"),
+        "failed": sum(1 for row in rows if row.status == "failed"),
+    }
+    print(
+        f"IW22 cleanup: {counts['updated']} updated, {counts['unchanged']} unchanged, "
+        f"{counts['dry-run']} dry-run, {counts['skipped']} skipped, "
+        f"{counts['failed']} failed -> {out_path}"
+    )
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        sap_msg = f" [{row.sap_status}]" if row.sap_status else ""
+        print(
+            f"  [{row.status}] {row.notification}: "
+            f"{row.previous_description!r} -> {row.new_description!r}"
+            f"{sap_msg} ({row.seconds}s){detail}"
+        )
+    succeeded = counts["updated"] + counts["unchanged"] + counts["dry-run"]
+    return 1 if counts["failed"] and succeeded == 0 else 0
 
 
 def _command_iw38(config: Config, args: argparse.Namespace) -> int:

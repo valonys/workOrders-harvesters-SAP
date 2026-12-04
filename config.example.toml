@@ -180,6 +180,11 @@ open_timeout_s = 180
 refresh_timeout_s = 600
 publish_timeout_s = 360
 
+[plan_reports]
+# Optional synced folder for batch CSV/XLSX outputs (e.g. iw22-cleanup).
+# Blank keeps them in the project's data/ folder.
+folder = ""
+
 [runtime]
 mock = false                 # true = generate sample data, never touch SAP
 log_folder = ""              # blank = <project>\logs
