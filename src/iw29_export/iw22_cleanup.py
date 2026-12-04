@@ -41,8 +41,11 @@ from .sap import (
 
 log = get_logger("iw22_cleanup")
 
-DEFAULT_LIST = PROJECT_ROOT / "data" / "iw22_cleanup_corrections.csv"
+DEFAULT_LIST = PROJECT_ROOT / "data" / "iw22_cleanup_notifications.txt"
 DEFAULT_OUT = PROJECT_ROOT / "data" / "iw22_cleanup_results.csv"
+
+DEFAULT_FROM_TOKEN = "ST"
+DEFAULT_TO_TOKEN = "SA"
 
 # SAP ECC VIQMEL-QMTXT is CHAR40; silently truncating can drop trailing tokens
 # such as the inspector priority digit.
@@ -137,11 +140,56 @@ ProgressFn = Callable[[str], None]
 
 @dataclass(frozen=True)
 class CleanupItem:
-    """One notification short-text correction to upload via IW22."""
+    """One notification correction to upload via IW22.
+
+    When ``description`` is empty (e.g. loaded from a notification-only ``.txt``
+    list), IW22 reads the live ``VIQMEL-QMTXT`` text and swaps ``from_token``
+    to ``to_token`` (default ``ST`` -> ``SA``), leaving already-matching rows
+    untouched.
+    """
 
     notification: str
-    description: str
+    description: str = ""
     expected: str = ""
+
+
+def swap_description_token(
+    text: str,
+    *,
+    from_token: str = DEFAULT_FROM_TOKEN,
+    to_token: str = DEFAULT_TO_TOKEN,
+) -> Tuple[str, str]:
+    """Swap a slash-delimited discipline token (e.g. ST -> SA) in a description.
+
+    Returns ``(target_text, outcome)`` where ``outcome`` is:
+      - ``"swap"``: ``from_token`` was replaced with ``to_token``
+      - ``"already"``: description already uses ``to_token`` (leave as-is)
+      - ``"missing"``: neither token appears as a slash-delimited segment
+    """
+    src = from_token.strip().upper()
+    dst = to_token.strip()
+    dst_upper = dst.upper()
+    parts = text.split("/")
+    if len(parts) < 2:
+        return text, "missing"
+
+    # Standard FPSO notification naming puts the discipline in segment 1
+    # (e.g. A/ST/COA3/DCK2/GI23-XXX/DECK PLATE). Check segment 1 first so an
+    # already-SA notification is left untouched even if ST appears later.
+    seg1 = parts[1].strip().upper()
+    if seg1 == dst_upper:
+        return text, "already"
+    if seg1 == src:
+        parts[1] = dst
+        return "/".join(parts), "swap"
+
+    for index, segment in enumerate(parts):
+        if segment.strip().upper() == src:
+            parts[index] = dst
+            return "/".join(parts), "swap"
+    if any(segment.strip().upper() == dst_upper for segment in parts):
+        return text, "already"
+    return text, "missing"
 
 
 @dataclass
@@ -251,6 +299,8 @@ def run(
     sheet: str = "",
     check_current: bool = False,
     allow_truncate: bool = False,
+    from_token: str = DEFAULT_FROM_TOKEN,
+    to_token: str = DEFAULT_TO_TOKEN,
     password: Optional[str] = None,
     progress: Optional[ProgressFn] = None,
 ) -> List[CleanupRow]:
@@ -273,6 +323,15 @@ def run(
     items = load_corrections(
         list_path, sheet=sheet, allow_truncate=allow_truncate
     )
+    src_token = from_token.strip()
+    dst_token = to_token.strip()
+    if any(not item.description for item in items):
+        if not src_token or not dst_token:
+            raise ConfigError("--from-token and --to-token must both be non-empty.")
+        if src_token.upper() == dst_token.upper():
+            raise ConfigError(
+                f"--from-token ({src_token!r}) and --to-token ({dst_token!r}) must differ."
+            )
     if limit > 0:
         items = items[:limit]
         emit(f"Limiting IW22 cleanup to first {len(items)} notification(s).")
@@ -283,7 +342,13 @@ def run(
     with lock.exclusive(lock_path, config.runtime.lock_timeout_s):
         if config.runtime.mock:
             rows = [
-                _mock_row(item, dry_run=dry_run, check_current=check_current)
+                _mock_row(
+                    item,
+                    dry_run=dry_run,
+                    check_current=check_current,
+                    from_token=src_token,
+                    to_token=dst_token,
+                )
                 for item in items
             ]
             write_csv(csv_path, rows)
@@ -314,6 +379,9 @@ def run(
                             item,
                             dry_run=dry_run,
                             check_current=check_current,
+                            from_token=src_token,
+                            to_token=dst_token,
+                            allow_truncate=allow_truncate,
                             on_pending=_record_pending,
                         )
                         result.seconds = _elapsed_seconds(started)
@@ -331,10 +399,15 @@ def run(
                             if pending_index is not None
                             else ""
                         )
+                        new_desc = (
+                            rows[pending_index].new_description
+                            if pending_index is not None
+                            else item.description
+                        )
                         result = CleanupRow(
                             notification=item.notification,
                             previous_description=prev,
-                            new_description=item.description,
+                            new_description=new_desc,
                             status="failed",
                             seconds=_elapsed_seconds(started),
                             detail=str(exc),
@@ -375,6 +448,9 @@ def _apply_one(
     *,
     dry_run: bool = False,
     check_current: bool = False,
+    from_token: str = DEFAULT_FROM_TOKEN,
+    to_token: str = DEFAULT_TO_TOKEN,
+    allow_truncate: bool = False,
     on_pending: Optional[Callable[[CleanupRow], None]] = None,
 ) -> CleanupRow:
     _close_dialogs(session)
@@ -382,11 +458,45 @@ def _apply_one(
     field = _find_qmtxt_field(session)
     previous = _field_text(field)
 
-    if previous == item.description:
+    if item.description:
+        target = item.description
+    else:
+        target, outcome = swap_description_token(
+            previous, from_token=from_token, to_token=to_token
+        )
+        if outcome == "already":
+            return CleanupRow(
+                notification=item.notification,
+                previous_description=previous,
+                new_description=previous,
+                status="unchanged",
+                sap_status=_status_text(open_status),
+                detail=f"already {to_token}",
+            )
+        if outcome == "missing":
+            return CleanupRow(
+                notification=item.notification,
+                previous_description=previous,
+                new_description=previous,
+                status="skipped",
+                sap_status=_status_text(open_status),
+                detail=f"no /{from_token}/ token found",
+            )
+        if len(target) > MAX_DESCRIPTION_LEN:
+            if allow_truncate:
+                target = target[:MAX_DESCRIPTION_LEN].rstrip()
+            else:
+                raise SapError(
+                    f"Swapped description ({len(target)} chars) exceeds SAP "
+                    f"{MAX_DESCRIPTION_LEN}-char limit for {item.notification}: "
+                    f"{target!r}. Pass --allow-truncate to trim."
+                )
+
+    if previous == target:
         return CleanupRow(
             notification=item.notification,
             previous_description=previous,
-            new_description=item.description,
+            new_description=target,
             status="unchanged",
             sap_status=_status_text(open_status),
             detail="already matches",
@@ -396,7 +506,7 @@ def _apply_one(
         return CleanupRow(
             notification=item.notification,
             previous_description=previous,
-            new_description=item.description,
+            new_description=target,
             status="skipped",
             sap_status=_status_text(open_status),
             detail=(
@@ -410,16 +520,16 @@ def _apply_one(
         return CleanupRow(
             notification=item.notification,
             previous_description=previous,
-            new_description=item.description,
+            new_description=target,
             status="failed",
             sap_status=_status_text(open_status),
             detail=f"VIQMEL-QMTXT is read-only ({hint})",
         )
 
     max_len = _field_max_length(field)
-    if max_len and len(item.description) > max_len:
+    if max_len and len(target) > max_len:
         raise SapError(
-            f"Description ({len(item.description)} chars) exceeds SAP field "
+            f"Description ({len(target)} chars) exceeds SAP field "
             f"limit ({max_len} chars) for {item.notification}."
         )
 
@@ -427,13 +537,13 @@ def _apply_one(
         return CleanupRow(
             notification=item.notification,
             previous_description=previous,
-            new_description=item.description,
+            new_description=target,
             status="dry-run",
             sap_status=_status_text(open_status),
             detail="would update",
         )
 
-    field.text = item.description
+    field.text = target
     session.send_vkey(VKEY_ENTER)
     session.dismiss_popups()
     session.raise_on_error()
@@ -447,10 +557,10 @@ def _apply_one(
             "aborted before Save."
         )
     actual = _field_text(refreshed)
-    if actual != item.description:
+    if actual != target:
         raise SapError(
             f"SAP description readback mismatch for {item.notification}: "
-            f"expected {item.description!r}, got {actual!r}; aborted before Save."
+            f"expected {target!r}, got {actual!r}; aborted before Save."
         )
 
     if on_pending is not None:
@@ -458,7 +568,7 @@ def _apply_one(
             CleanupRow(
                 notification=item.notification,
                 previous_description=previous,
-                new_description=item.description,
+                new_description=target,
                 status="pending",
                 detail="save in progress",
             )
@@ -468,7 +578,7 @@ def _apply_one(
     return CleanupRow(
         notification=item.notification,
         previous_description=previous,
-        new_description=item.description,
+        new_description=target,
         status="updated",
         sap_status=_status_text(save_status),
     )
@@ -864,7 +974,9 @@ def _parse_rows(
     first = raw_rows[0]
     headerless = bool(first) and _looks_like_notification(first[0])
     if headerless:
-        notif_idx, desc_idx, expected_idx = 0, 1, None
+        notif_idx: int = 0
+        desc_idx: Optional[int] = 1
+        expected_idx: Optional[int] = None
         data_rows = list(enumerate(raw_rows, start=1))
     else:
         notif_idx, desc_idx, expected_idx = _resolve_columns(first, source_name)
@@ -876,7 +988,14 @@ def _parse_rows(
 
     for row_num, row in data_rows:
         raw_notif = row[notif_idx] if notif_idx < len(row) else ""
-        raw_desc = row[desc_idx] if desc_idx < len(row) else ""
+        has_explicit_desc_col = (
+            (len(row) > 1) if headerless else (desc_idx is not None)
+        )
+        raw_desc = (
+            row[desc_idx]
+            if desc_idx is not None and desc_idx < len(row)
+            else ""
+        )
         raw_expected = (
             row[expected_idx]
             if expected_idx is not None and expected_idx < len(row)
@@ -891,30 +1010,33 @@ def _parse_rows(
                 f"Invalid notification number {raw_notif!r} on row {row_num} "
                 f"of {source_name}."
             )
-        description = _clean_description(raw_desc)
-        if not description:
-            raise ConfigError(
-                f"Blank new description for notification {notification} on "
-                f"row {row_num} of {source_name}."
-            )
-        if len(description) > MAX_DESCRIPTION_LEN:
-            if allow_truncate:
-                trimmed = description[:MAX_DESCRIPTION_LEN].rstrip()
-                log.warning(
-                    "Truncating %s description from %d to %d chars: %r -> %r",
-                    notification,
-                    len(description),
-                    len(trimmed),
-                    description,
-                    trimmed,
+        if has_explicit_desc_col:
+            description = _clean_description(raw_desc)
+            if not description:
+                raise ConfigError(
+                    f"Blank new description for notification {notification} on "
+                    f"row {row_num} of {source_name}."
                 )
-                description = trimmed
-            else:
-                too_long.append(
-                    f"row {row_num} {notification} ({len(description)} chars: "
-                    f"{description!r})"
-                )
-                continue
+            if len(description) > MAX_DESCRIPTION_LEN:
+                if allow_truncate:
+                    trimmed = description[:MAX_DESCRIPTION_LEN].rstrip()
+                    log.warning(
+                        "Truncating %s description from %d to %d chars: %r -> %r",
+                        notification,
+                        len(description),
+                        len(trimmed),
+                        description,
+                        trimmed,
+                    )
+                    description = trimmed
+                else:
+                    too_long.append(
+                        f"row {row_num} {notification} ({len(description)} chars: "
+                        f"{description!r})"
+                    )
+                    continue
+        else:
+            description = ""
 
         expected = _clean_description(raw_expected)
         dedup_key = notification.zfill(12)
@@ -954,7 +1076,7 @@ def _parse_rows(
 
 def _resolve_columns(
     headers: Sequence[str], source_name: str
-) -> Tuple[int, int, Optional[int]]:
+) -> Tuple[int, Optional[int], Optional[int]]:
     normalised = [_norm_header(h) for h in headers]
 
     notif_idx = _find_header(normalised, _NOTIF_ALIASES)
@@ -968,16 +1090,15 @@ def _resolve_columns(
         normalised, _TARGET_DESC_ALIASES, exclude={notif_idx}
     )
     if explicit_target is not None:
-        desc_idx = explicit_target
+        desc_idx: Optional[int] = explicit_target
     else:
         desc_idx = _find_header(
             normalised, _GENERIC_DESC_ALIASES, exclude={notif_idx}
         )
+
+    # A single-column (or Notification-only) sheet runs in ST -> SA token-swap mode.
     if desc_idx is None:
-        raise ConfigError(
-            f"Could not find a Description / New Description column in "
-            f"{source_name} (headers: {', '.join(headers)})."
-        )
+        return notif_idx, None, None
 
     expected_idx = _find_header(
         normalised, _EXPECTED_DESC_ALIASES, exclude={notif_idx, desc_idx}
@@ -1131,9 +1252,44 @@ def _mock_row(
     *,
     dry_run: bool = False,
     check_current: bool = False,
+    from_token: str = DEFAULT_FROM_TOKEN,
+    to_token: str = DEFAULT_TO_TOKEN,
 ) -> CleanupRow:
     """Deterministic simulation so massive batches can be rehearsed without SAP."""
     started = time.perf_counter()
+    if not item.description:
+        if item.notification.endswith("0"):
+            previous = f"A/{to_token}/COA3/DCK2/GI23-XXX/DECK PLATE"
+            return CleanupRow(
+                notification=item.notification,
+                previous_description=previous,
+                new_description=previous,
+                status="unchanged",
+                seconds=_elapsed_seconds(started),
+                detail=f"already {to_token}",
+            )
+        previous = f"A/{from_token}/COA3/DCK2/GI23-XXX/DECK PLATE"
+        target, _ = swap_description_token(
+            previous, from_token=from_token, to_token=to_token
+        )
+        if dry_run:
+            return CleanupRow(
+                notification=item.notification,
+                previous_description=previous,
+                new_description=target,
+                status="dry-run",
+                seconds=_elapsed_seconds(started),
+                detail="would update",
+            )
+        return CleanupRow(
+            notification=item.notification,
+            previous_description=previous,
+            new_description=target,
+            status="updated",
+            sap_status=f"[S] Notification {item.notification} saved",
+            seconds=_elapsed_seconds(started),
+        )
+
     if item.notification.endswith("0"):
         previous = item.description
         return CleanupRow(

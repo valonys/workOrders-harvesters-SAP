@@ -128,7 +128,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--list",
         type=Path,
         dest="list_path",
-        help="iw22-cleanup: input corrections file (.csv, .tsv, .txt, or .xlsx)",
+        help="iw22-cleanup: input file (.txt one notification per line, or .csv/.tsv/.xlsx)",
+    )
+    parser.add_argument(
+        "--from-token",
+        default="ST",
+        dest="from_token",
+        help="iw22-cleanup: slash-delimited token to replace when --list has notification numbers only (default: ST)",
+    )
+    parser.add_argument(
+        "--to-token",
+        default="SA",
+        dest="to_token",
+        help="iw22-cleanup: replacement token when --list has notification numbers only (default: SA)",
     )
     parser.add_argument(
         "--limit",
@@ -433,6 +445,8 @@ def _command_iw22_cleanup(config: Config, args: argparse.Namespace) -> int:
         sheet=str(getattr(args, "sheet", "") or ""),
         check_current=bool(getattr(args, "check_current", False)),
         allow_truncate=bool(getattr(args, "allow_truncate", False)),
+        from_token=str(getattr(args, "from_token", iw22_cleanup.DEFAULT_FROM_TOKEN) or ""),
+        to_token=str(getattr(args, "to_token", iw22_cleanup.DEFAULT_TO_TOKEN) or ""),
     )
     counts = {
         "updated": sum(1 for row in rows if row.status == "updated"),

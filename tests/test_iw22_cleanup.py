@@ -491,6 +491,66 @@ class LoadCorrectionsTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 iw22_cleanup.load_corrections(expected_conflict)
 
+    def test_loads_notification_only_txt_and_single_column_csv(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            txt = Path(scratch) / "iw22_cleanup_notifications.txt"
+            txt.write_text(
+                "# Paste one notification per line\n"
+                "\n"
+                "13097355\n"
+                "13097355\n"
+                "13097356\n",
+                encoding="utf-8",
+            )
+            items = iw22_cleanup.load_corrections(txt)
+            self.assertEqual(
+                [(i.notification, i.description) for i in items],
+                [("13097355", ""), ("13097356", "")],
+            )
+
+            one_col_csv = Path(scratch) / "notifs.csv"
+            one_col_csv.write_text(
+                "Notification\n13097355\n13097356\n",
+                encoding="utf-8",
+            )
+            csv_items = iw22_cleanup.load_corrections(one_col_csv)
+            self.assertEqual(
+                [(i.notification, i.description) for i in csv_items],
+                [("13097355", ""), ("13097356", "")],
+            )
+
+    def test_swap_description_token_st_to_sa_rules(self):
+        self.assertEqual(
+            iw22_cleanup.swap_description_token("A/ST/COA3/DCK2/GI23-XXX/DECK PLATE"),
+            ("A/SA/COA3/DCK2/GI23-XXX/DECK PLATE", "swap"),
+        )
+        self.assertEqual(
+            iw22_cleanup.swap_description_token("A/SA/COA3/DCK2/GI23-XXX/DECK PLATE"),
+            ("A/SA/COA3/DCK2/GI23-XXX/DECK PLATE", "already"),
+        )
+        # Segment 1 already SA: leave as-is even if ST appears later
+        self.assertEqual(
+            iw22_cleanup.swap_description_token("A/SA/COA3/DCK2/ST/DECK PLATE"),
+            ("A/SA/COA3/DCK2/ST/DECK PLATE", "already"),
+        )
+        self.assertEqual(
+            iw22_cleanup.swap_description_token("A/st/COA3/DCK2/GI23-XXX/DECK PLATE"),
+            ("A/SA/COA3/DCK2/GI23-XXX/DECK PLATE", "swap"),
+        )
+        self.assertEqual(
+            iw22_cleanup.swap_description_token("ST/COA3/DCK2/DECK PLATE"),
+            ("SA/COA3/DCK2/DECK PLATE", "swap"),
+        )
+        self.assertEqual(
+            iw22_cleanup.swap_description_token("S/PI/TBR1/FZ28/LEAK"),
+            ("S/PI/TBR1/FZ28/LEAK", "missing"),
+        )
+        # Never corrupt words containing ST like STEEL or STATION
+        self.assertEqual(
+            iw22_cleanup.swap_description_token("REPAIR STEEL DECK STATION"),
+            ("REPAIR STEEL DECK STATION", "missing"),
+        )
+
 
 class SapDriverTests(unittest.TestCase):
     def test_apply_one_updates_and_saves_following_recorded_flow(self):
@@ -620,6 +680,45 @@ class SapDriverTests(unittest.TestCase):
         self.assertIn(("vkey", 0, "wnd[0]"), session.actions[save_idx + 1 :])
         self.assertEqual(session.screen, "initial")
         self.assertIn("saved", row.sap_status.lower())
+
+    def test_apply_one_token_swap_st_to_sa_and_leaves_sa_unchanged(self):
+        # ST -> SA updates and saves
+        session_st = _FakeSession(current_text="A/ST/COA3/DCK2/GI23-XXX/DECK PLATE")
+        row_st = iw22_cleanup._apply_one(
+            session_st, iw22_cleanup.CleanupItem("13097355")
+        )
+        self.assertEqual(row_st.status, "updated")
+        self.assertEqual(row_st.previous_description, "A/ST/COA3/DCK2/GI23-XXX/DECK PLATE")
+        self.assertEqual(row_st.new_description, "A/SA/COA3/DCK2/GI23-XXX/DECK PLATE")
+        self.assertEqual(session_st.qmtxt_field.text, "A/SA/COA3/DCK2/GI23-XXX/DECK PLATE")
+        self.assertEqual(session_st.save_pressed, 1)
+
+        # Already SA -> left as-is without saving
+        session_sa = _FakeSession(current_text="A/SA/COA3/DCK2/GI23-XXX/DECK PLATE")
+        row_sa = iw22_cleanup._apply_one(
+            session_sa, iw22_cleanup.CleanupItem("13097355")
+        )
+        self.assertEqual(row_sa.status, "unchanged")
+        self.assertEqual(row_sa.detail, "already SA")
+        self.assertEqual(session_sa.save_pressed, 0)
+
+        # Neither ST nor SA -> skipped without saving
+        session_other = _FakeSession(current_text="S/PI/TBR1/FZ28/LEAK")
+        row_other = iw22_cleanup._apply_one(
+            session_other, iw22_cleanup.CleanupItem("13097356")
+        )
+        self.assertEqual(row_other.status, "skipped")
+        self.assertIn("/ST/", row_other.detail)
+        self.assertEqual(session_other.save_pressed, 0)
+
+        # Dry-run previews ST -> SA without touching SAP
+        session_dry = _FakeSession(current_text="A/ST/COA3/DCK2/GI23-XXX/DECK PLATE")
+        row_dry = iw22_cleanup._apply_one(
+            session_dry, iw22_cleanup.CleanupItem("13097355"), dry_run=True
+        )
+        self.assertEqual(row_dry.status, "dry-run")
+        self.assertEqual(row_dry.new_description, "A/SA/COA3/DCK2/GI23-XXX/DECK PLATE")
+        self.assertEqual(session_dry.save_pressed, 0)
 
     def test_run_isolates_row_errors_and_writes_audit_log(self):
         config = _load_config()
@@ -1012,6 +1111,52 @@ class MockAndCliTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(code_fail, 1)
+
+            # Notification-only .txt file runs in ST -> SA swap mode
+            txt_list = root / "iw22_cleanup_notifications.txt"
+            txt_list.write_text(
+                "# One notification per line\n13097355\n13097350\n",
+                encoding="utf-8",
+            )
+            txt_out = root / "txt_audit.csv"
+            buf_txt = io.StringIO()
+            with redirect_stdout(buf_txt):
+                code_txt = cli.main(
+                    [
+                        "iw22-cleanup",
+                        "-c",
+                        str(cfg),
+                        "--mock",
+                        "--list",
+                        str(txt_list),
+                        "--out",
+                        str(txt_out),
+                    ]
+                )
+            self.assertEqual(code_txt, 0)
+            self.assertIn("1 updated, 1 unchanged", buf_txt.getvalue())
+            self.assertIn("A/ST/COA3/DCK2/GI23-XXX/DECK PLATE", txt_out.read_text(encoding="utf-8-sig"))
+            self.assertIn("A/SA/COA3/DCK2/GI23-XXX/DECK PLATE", txt_out.read_text(encoding="utf-8-sig"))
+
+            # Identical --from-token and --to-token rejected
+            with redirect_stdout(io.StringIO()):
+                code_same = cli.main(
+                    [
+                        "iw22-cleanup",
+                        "-c",
+                        str(cfg),
+                        "--mock",
+                        "--from-token",
+                        "SA",
+                        "--to-token",
+                        "SA",
+                        "--list",
+                        str(txt_list),
+                        "--out",
+                        str(root / "same_tok.csv"),
+                    ]
+                )
+            self.assertEqual(code_same, ConfigError.exit_code)
 
 
 if __name__ == "__main__":
