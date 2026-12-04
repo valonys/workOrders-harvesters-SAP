@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -46,19 +47,23 @@ def publish(source: Path, destination: Path, overwrite: bool = True) -> Path:
     if destination.exists() and not overwrite:
         destination = _next_free_name(destination)
 
-    staged = destination.parent / f"{_TEMP_PREFIX}{destination.name}{_TEMP_SUFFIX}"
-    _unlink_quietly(staged)
-    shutil.copy2(source, staged)
+    staged = destination.parent / (
+        f"{_TEMP_PREFIX}{destination.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}{_TEMP_SUFFIX}"
+    )
+    try:
+        shutil.copy2(source, staged)
 
-    expected = source.stat().st_size
-    actual = staged.stat().st_size
-    if expected != actual:
+        expected = source.stat().st_size
+        actual = staged.stat().st_size
+        if expected != actual:
+            raise ExportError(
+                f"Copy of {source.name} came out at {actual} bytes instead of {expected}."
+            )
+
+        _replace_with_retry(staged, destination)
+    except Exception:
         _unlink_quietly(staged)
-        raise ExportError(
-            f"Copy of {source.name} came out at {actual} bytes instead of {expected}."
-        )
-
-    _replace_with_retry(staged, destination)
+        raise
     log.info("Published %s (%s bytes)", destination, f"{actual:,}")
     return destination
 

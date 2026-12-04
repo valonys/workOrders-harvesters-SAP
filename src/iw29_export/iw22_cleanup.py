@@ -12,14 +12,20 @@ target are skipped without saving, making partial re-runs safe and idempotent.
 from __future__ import annotations
 
 import csv
+import hashlib
+import io
+import os
 import re
 import time
+import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import lock
 from .config import PROJECT_ROOT, Config
 from .credentials import resolve
 from .errors import ConfigError, ExportError, SapError
@@ -189,6 +195,23 @@ def load_corrections(
     return items
 
 
+def resolve_output_path(
+    config: Config, out: Optional[Path] = None
+) -> Path:
+    """Resolve the effective audit CSV path for a cleanup run.
+
+    When no explicit file is given (or ``out`` is a directory), allocates a
+    timestamped filename so reruns never overwrite an earlier rollback audit.
+    """
+    if out is not None:
+        target = Path(out).expanduser()
+        if target.is_dir():
+            return _allocate_default_run_path(target)
+        return _effective_csv_path(target)
+    default = config.plan_report_path(DEFAULT_OUT)
+    return _allocate_default_run_path(default.parent, stem=default.stem)
+
+
 def write_csv(
     path: Path,
     rows: Sequence[CleanupRow],
@@ -196,13 +219,15 @@ def write_csv(
     write_workbook: bool = True,
 ) -> Path:
     """Atomically deliver the results CSV and (by default) a Tw Cen MT 10 workbook."""
-    csv_path = path if path.suffix.lower() == ".csv" else path.with_suffix(".csv")
+    csv_path = _effective_csv_path(path)
     table_rows = [_table_row(row) for row in rows]
 
     def _produce(staged: Path) -> None:
         with staged.open("w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.writer(handle)
             writer.writerow(COLUMNS)
+            # Keep literal SAP values untouched in CSV for exact machine-readable rollback;
+            # operators viewing in Excel should use the text-typed sibling .xlsx workbook.
             writer.writerows(table_rows)
 
     try:
@@ -219,7 +244,7 @@ def write_csv(
 def run(
     config: Config,
     list_path: Path,
-    out_path: Path,
+    out_path: Optional[Path] = None,
     *,
     dry_run: bool = False,
     limit: int = 0,
@@ -230,7 +255,21 @@ def run(
     progress: Optional[ProgressFn] = None,
 ) -> List[CleanupRow]:
     """Apply IW22 description corrections from ``list_path`` and write an audit log."""
+    if limit < 0:
+        raise ConfigError(
+            f"--limit must be 0 (unlimited) or a positive integer, got {limit}."
+        )
+
     emit = progress or (lambda message: log.info("%s", message))
+    if out_path is None or out_path == DEFAULT_OUT or out_path.is_dir():
+        csv_path = resolve_output_path(
+            config, out_path if (out_path is not None and out_path.is_dir()) else None
+        )
+    else:
+        csv_path = _effective_csv_path(out_path)
+    xlsx_path = csv_path.with_suffix(".xlsx")
+
+    _check_output_collision(list_path, csv_path, xlsx_path)
     items = load_corrections(
         list_path, sheet=sheet, allow_truncate=allow_truncate
     )
@@ -238,56 +277,93 @@ def run(
         items = items[:limit]
         emit(f"Limiting IW22 cleanup to first {len(items)} notification(s).")
 
-    if config.runtime.mock:
-        rows = [
-            _mock_row(item, dry_run=dry_run, check_current=check_current)
-            for item in items
-        ]
-        write_csv(out_path, rows)
-        return rows
+    _validate_output_destination(csv_path, xlsx_path)
+    lock_path = _lock_path(config, csv_path)
 
-    secret = password if password is not None else resolve(config)
-    gui = SapGui.from_config(config, secret)
-    rows: List[CleanupRow] = []
-    mode_tag = "DRY-RUN " if dry_run else ""
-    try:
-        with gui.session() as session:
-            session.maximise()
-            for index, item in enumerate(items, start=1):
-                emit(f"[{index}/{len(items)}] {mode_tag}IW22 {item.notification}")
-                started = time.perf_counter()
+    with lock.exclusive(lock_path, config.runtime.lock_timeout_s):
+        if config.runtime.mock:
+            rows = [
+                _mock_row(item, dry_run=dry_run, check_current=check_current)
+                for item in items
+            ]
+            write_csv(csv_path, rows)
+            return rows
+
+        secret = password if password is not None else resolve(config)
+        gui = SapGui.from_config(config, secret)
+        rows: List[CleanupRow] = []
+        mode_tag = "DRY-RUN " if dry_run else ""
+        in_flight_exc: Optional[BaseException] = None
+        try:
+            with gui.session() as session:
+                session.maximise()
+                for index, item in enumerate(items, start=1):
+                    emit(f"[{index}/{len(items)}] {mode_tag}IW22 {item.notification}")
+                    started = time.perf_counter()
+                    pending_index: Optional[int] = None
+
+                    def _record_pending(pending_row: CleanupRow) -> None:
+                        nonlocal pending_index
+                        rows.append(pending_row)
+                        pending_index = len(rows) - 1
+                        _checkpoint_csv(csv_path, rows)
+
+                    try:
+                        result = _apply_one(
+                            session,
+                            item,
+                            dry_run=dry_run,
+                            check_current=check_current,
+                            on_pending=_record_pending,
+                        )
+                        result.seconds = _elapsed_seconds(started)
+                        log.info(
+                            "%s -> %s (%ss)%s",
+                            item.notification,
+                            result.status,
+                            result.seconds,
+                            f" [{result.detail}]" if result.detail else "",
+                        )
+                    except Exception as exc:
+                        log.exception("Failed on notification %s", item.notification)
+                        prev = (
+                            rows[pending_index].previous_description
+                            if pending_index is not None
+                            else ""
+                        )
+                        result = CleanupRow(
+                            notification=item.notification,
+                            previous_description=prev,
+                            new_description=item.description,
+                            status="failed",
+                            seconds=_elapsed_seconds(started),
+                            detail=str(exc),
+                        )
+                        _close_dialogs(session)
+                    if pending_index is not None:
+                        rows[pending_index] = result
+                    else:
+                        rows.append(result)
+                    if index % _CHECKPOINT_EVERY == 0:
+                        _checkpoint_csv(csv_path, rows)
+        except BaseException as exc:
+            in_flight_exc = exc
+            raise
+        finally:
+            if rows:
                 try:
-                    result = _apply_one(
-                        session,
-                        item,
-                        dry_run=dry_run,
-                        check_current=check_current,
-                    )
-                    result.seconds = _elapsed_seconds(started)
-                    log.info(
-                        "%s -> %s (%ss)%s",
-                        item.notification,
-                        result.status,
-                        result.seconds,
-                        f" [{result.detail}]" if result.detail else "",
-                    )
-                except Exception as exc:
-                    log.exception("Failed on notification %s", item.notification)
-                    result = CleanupRow(
-                        notification=item.notification,
-                        new_description=item.description,
-                        status="failed",
-                        seconds=_elapsed_seconds(started),
-                        detail=str(exc),
-                    )
-                    _close_dialogs(session)
-                rows.append(result)
-                if index % _CHECKPOINT_EVERY == 0:
-                    _checkpoint_csv(out_path, rows)
-    finally:
-        if rows:
-            write_csv(out_path, rows)
-    return rows
+                    write_csv(csv_path, rows)
+                except Exception as flush_exc:
+                    if in_flight_exc is not None:
+                        log.error(
+                            "Could not flush partial audit log %s after %s: %s",
+                            csv_path,
+                            type(in_flight_exc).__name__,
+                            flush_exc,
+                        )
+                    else:
+                        raise
+        return rows
 
 
 # ------------------------------------------------------------------ SAP driver
@@ -299,6 +375,7 @@ def _apply_one(
     *,
     dry_run: bool = False,
     check_current: bool = False,
+    on_pending: Optional[Callable[[CleanupRow], None]] = None,
 ) -> CleanupRow:
     _close_dialogs(session)
     open_status = _open_notification(session, item.notification)
@@ -361,15 +438,31 @@ def _apply_one(
     session.dismiss_popups()
     session.raise_on_error()
 
-    # Re-read after Enter so a silent SAP truncation is caught before Save.
+    # Require a verified readback after Enter so truncation, cleared text, or a
+    # missing field can never reach Save.
     refreshed = _optional_qmtxt_field(session)
-    if refreshed is not None:
-        actual = _field_text(refreshed)
-        if actual and len(actual) < len(item.description):
-            raise SapError(
-                f"SAP truncated description for {item.notification} to "
-                f"{len(actual)} chars ({actual!r}); aborted before Save."
+    if refreshed is None:
+        raise SapError(
+            f"Could not re-read VIQMEL-QMTXT after Enter for {item.notification}; "
+            "aborted before Save."
+        )
+    actual = _field_text(refreshed)
+    if actual != item.description:
+        raise SapError(
+            f"SAP description readback mismatch for {item.notification}: "
+            f"expected {item.description!r}, got {actual!r}; aborted before Save."
+        )
+
+    if on_pending is not None:
+        on_pending(
+            CleanupRow(
+                notification=item.notification,
+                previous_description=previous,
+                new_description=item.description,
+                status="pending",
+                detail="save in progress",
             )
+        )
 
     save_status = _save_notification(session)
     return CleanupRow(
@@ -438,7 +531,10 @@ def _close_dialogs(session: SapSession) -> None:
             session.send_vkey(VKEY_F12_CANCEL, "wnd[1]")
         except Exception:
             break
-    session.dismiss_popups()
+    try:
+        session.dismiss_popups()
+    except Exception:
+        log.exception("Could not close SAP dialogs")
 
 
 def _still_on_edit_screen(session: SapSession) -> bool:
@@ -577,33 +673,53 @@ def _status_text(status: Any) -> str:
 
 
 def _read_delimited_rows(path: Path) -> List[List[str]]:
-    lines = [
-        line
-        for line in path.read_text(encoding="utf-8-sig").splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
-    if not lines:
+    raw_text = path.read_text(encoding="utf-8-sig")
+    filtered_lines = _strip_comments_outside_quotes(raw_text)
+    if not filtered_lines:
         return []
 
-    delimiter = _detect_delimiter(lines[0])
+    delimiter = _detect_delimiter(filtered_lines[0], suffix=path.suffix.lower())
     if delimiter is not None:
-        return [
-            [cell.strip() for cell in row]
-            for row in csv.reader(lines, delimiter=delimiter)
-            if any(cell.strip() for cell in row)
-        ]
+        stream = io.StringIO("\n".join(filtered_lines), newline="")
+        rows: List[List[str]] = []
+        for row in csv.reader(stream, delimiter=delimiter):
+            cleaned = [cell.strip() for cell in row]
+            if not any(cleaned) or cleaned[0].startswith("#"):
+                continue
+            rows.append(cleaned)
+        return rows
 
     # Whitespace-delimited text file: Notification <spaces> New Description
-    rows: List[List[str]] = []
-    for line in lines:
+    rows = []
+    for line in filtered_lines:
         parts = re.split(r"\s+", line.strip(), maxsplit=1)
         rows.append([part.strip() for part in parts])
     return rows
 
 
-def _detect_delimiter(first_line: str) -> Optional[str]:
+def _strip_comments_outside_quotes(raw_text: str) -> List[str]:
+    """Drop blank lines and '#' comment lines only when outside quoted CSV fields."""
+    kept: List[str] = []
+    in_quotes = False
+    for line in raw_text.splitlines():
+        if not in_quotes:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+        kept.append(line)
+        if line.count('"') % 2 == 1:
+            in_quotes = not in_quotes
+    return kept
+
+
+def _detect_delimiter(first_line: str, *, suffix: str = "") -> Optional[str]:
     if "\t" in first_line:
         return "\t"
+    # A headerless notification followed directly by spaces (not ',' or ';') is
+    # a whitespace-delimited record, even if the description contains commas.
+    if suffix in {".txt", ".list", ""} and re.match(
+        r"^\s*\d{6,12}[ ]+[^,;\s]", first_line
+    ):
+        return None
     semicolons = first_line.count(";")
     commas = first_line.count(",")
     if semicolons and semicolons >= commas:
@@ -659,11 +775,23 @@ def _read_shared_strings(archive: zipfile.ZipFile, ns_main: str) -> List[str]:
     if "xl/sharedStrings.xml" not in archive.namelist():
         return []
     root = ET.fromstring(archive.read("xl/sharedStrings.xml"))
-    strings: List[str] = []
-    for si in root.findall(f"{ns_main}si"):
-        chunks = [t.text or "" for t in si.iter(f"{ns_main}t")]
-        strings.append("".join(chunks))
-    return strings
+    return [_extract_xlsx_text(si, ns_main) for si in root.findall(f"{ns_main}si")]
+
+
+def _extract_xlsx_text(container: Optional[ET.Element], ns_main: str) -> str:
+    """Collect direct <t> and rich-text <r><t> runs, skipping <rPh> phonetic hints."""
+    if container is None:
+        return ""
+    t_tag = f"{ns_main}t"
+    r_tag = f"{ns_main}r"
+    chunks: List[str] = []
+    for child in container:
+        if child.tag == t_tag:
+            chunks.append(child.text or "")
+        elif child.tag == r_tag:
+            for t_el in child.findall(t_tag):
+                chunks.append(t_el.text or "")
+    return "".join(chunks)
 
 
 def _resolve_sheet_target(
@@ -706,7 +834,7 @@ def _resolve_sheet_target(
 def _read_xlsx_cell(cell_el: ET.Element, shared: Sequence[str], ns_main: str) -> str:
     cell_type = cell_el.attrib.get("t", "")
     if cell_type == "inlineStr":
-        return "".join(t.text or "" for t in cell_el.iter(f"{ns_main}t"))
+        return _extract_xlsx_text(cell_el.find(f"{ns_main}is"), ns_main)
     val_el = cell_el.find(f"{ns_main}v")
     if val_el is None or val_el.text is None:
         return ""
@@ -742,7 +870,7 @@ def _parse_rows(
         notif_idx, desc_idx, expected_idx = _resolve_columns(first, source_name)
         data_rows = list(enumerate(raw_rows[1:], start=2))
 
-    seen: Dict[str, str] = {}
+    seen: Dict[str, Tuple[str, str, str]] = {}
     items: List[CleanupItem] = []
     too_long: List[str] = []
 
@@ -789,15 +917,22 @@ def _parse_rows(
                 continue
 
         expected = _clean_description(raw_expected)
-        previous = seen.get(notification)
+        dedup_key = notification.zfill(12)
+        previous = seen.get(dedup_key)
         if previous is not None:
-            if previous == description:
-                continue
-            raise ConfigError(
-                f"Conflicting descriptions for notification {notification} in "
-                f"{source_name}: {previous!r} vs {description!r}."
-            )
-        seen[notification] = description
+            prev_notif, prev_desc, prev_expected = previous
+            if prev_desc != description:
+                raise ConfigError(
+                    f"Conflicting descriptions for notification {prev_notif} in "
+                    f"{source_name}: {prev_desc!r} vs {description!r}."
+                )
+            if prev_expected != expected:
+                raise ConfigError(
+                    f"Conflicting expected descriptions for notification {prev_notif} in "
+                    f"{source_name}: {prev_expected!r} vs {expected!r}."
+                )
+            continue
+        seen[dedup_key] = (notification, description, expected)
         items.append(
             CleanupItem(
                 notification=notification,
@@ -885,7 +1020,71 @@ def _normalise_notification(raw: str) -> str:
         return ""
     if re.fullmatch(r"\d+\.0+", text):
         text = text.split(".", 1)[0]
-    return text if _NOTIF_RE.match(text) else ""
+    if not _NOTIF_RE.match(text) or int(text) == 0:
+        return ""
+    return text
+
+
+def _effective_csv_path(path: Path) -> Path:
+    return path if path.suffix.lower() == ".csv" else path.with_suffix(".csv")
+
+
+def _allocate_default_run_path(
+    folder: Path, *, stem: str = DEFAULT_OUT.stem
+) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    base = folder / f"{stem}_{stamp}.csv"
+    if not base.exists() and not base.with_suffix(".xlsx").exists():
+        return base
+    for index in range(1, 1000):
+        candidate = folder / f"{stem}_{stamp}_{index:02d}.csv"
+        if not candidate.exists() and not candidate.with_suffix(".xlsx").exists():
+            return candidate
+    raise ExportError(f"Could not allocate a unique audit report name in {folder}.")
+
+
+def _check_output_collision(
+    list_path: Path, csv_path: Path, xlsx_path: Path
+) -> None:
+    list_resolved = list_path.resolve(strict=False)
+    for candidate in (csv_path, xlsx_path):
+        cand_resolved = candidate.resolve(strict=False)
+        same = cand_resolved == list_resolved
+        if not same and list_path.exists() and candidate.exists():
+            try:
+                same = os.path.samefile(list_path, candidate)
+            except OSError:
+                same = False
+        if same:
+            raise ConfigError(
+                f"Audit output path {candidate} overlaps the input corrections "
+                f"file {list_path}. Choose a different --out path."
+            )
+
+
+def _validate_output_destination(csv_path: Path, xlsx_path: Path) -> None:
+    for candidate in (csv_path, xlsx_path):
+        if candidate.exists() and candidate.is_dir():
+            raise ExportError(
+                f"Audit output path is an existing directory: {candidate}"
+            )
+    parent = csv_path.parent
+    if parent.exists() and not parent.is_dir():
+        raise ExportError(f"Audit output folder is not a directory: {parent}")
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+        probe = parent / f"~$iw22-probe.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        probe.write_bytes(b"")
+        probe.unlink()
+    except OSError as exc:
+        raise ExportError(
+            f"Cannot write audit files in {parent}: {exc}"
+        ) from exc
+
+
+def _lock_path(config: Config, csv_path: Path) -> Path:
+    digest = hashlib.sha256(str(csv_path.resolve(strict=False)).encode()).hexdigest()[:12]
+    return config.log_folder / f"iw22_cleanup_{digest}.lock"
 
 
 def _clean_description(raw: str) -> str:

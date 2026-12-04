@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from . import __version__, archive, credentials, doctor, logging_setup, pipeline
 from .config import Config
-from .errors import EmptyResultError, Iw29Error
+from .errors import ConfigError, EmptyResultError, Iw29Error
 from .logging_setup import get_logger
 
 log = get_logger("cli")
@@ -413,26 +413,23 @@ def _command_iw22_lookup(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
-def _plan_output(config: Config, args: argparse.Namespace, default: Path) -> Path:
-    """CSV path for batch commands. --out names a file (or folder) directly."""
-    chosen = getattr(args, "out", None)
-    if chosen:
-        target = Path(chosen).expanduser()
-        return (target / default.name) if target.is_dir() else target
-    return config.plan_report_path(default)
-
-
 def _command_iw22_cleanup(config: Config, args: argparse.Namespace) -> int:
     from . import iw22_cleanup
 
+    limit = int(getattr(args, "limit", 0) or 0)
+    if limit < 0:
+        raise ConfigError(
+            f"--limit must be 0 (unlimited) or a positive integer, got {limit}."
+        )
+
     list_path = args.list_path or iw22_cleanup.DEFAULT_LIST
-    out_path = _plan_output(config, args, iw22_cleanup.DEFAULT_OUT)
+    out_path = iw22_cleanup.resolve_output_path(config, getattr(args, "out", None))
     rows = iw22_cleanup.run(
         config,
         list_path,
         out_path,
         dry_run=bool(getattr(args, "dry_run", False)),
-        limit=int(getattr(args, "limit", 0) or 0),
+        limit=limit,
         sheet=str(getattr(args, "sheet", "") or ""),
         check_current=bool(getattr(args, "check_current", False)),
         allow_truncate=bool(getattr(args, "allow_truncate", False)),
@@ -444,21 +441,21 @@ def _command_iw22_cleanup(config: Config, args: argparse.Namespace) -> int:
         "skipped": sum(1 for row in rows if row.status == "skipped"),
         "failed": sum(1 for row in rows if row.status == "failed"),
     }
-    print(
-        f"IW22 cleanup: {counts['updated']} updated, {counts['unchanged']} unchanged, "
-        f"{counts['dry-run']} dry-run, {counts['skipped']} skipped, "
-        f"{counts['failed']} failed -> {out_path}"
-    )
-    for row in rows:
-        detail = f" ({row.detail})" if row.detail else ""
-        sap_msg = f" [{row.sap_status}]" if row.sap_status else ""
+    if not getattr(args, "quiet", False):
         print(
-            f"  [{row.status}] {row.notification}: "
-            f"{row.previous_description!r} -> {row.new_description!r}"
-            f"{sap_msg} ({row.seconds}s){detail}"
+            f"IW22 cleanup: {counts['updated']} updated, {counts['unchanged']} unchanged, "
+            f"{counts['dry-run']} dry-run, {counts['skipped']} skipped, "
+            f"{counts['failed']} failed -> {out_path}"
         )
-    succeeded = counts["updated"] + counts["unchanged"] + counts["dry-run"]
-    return 1 if counts["failed"] and succeeded == 0 else 0
+        for row in rows:
+            detail = f" ({row.detail})" if row.detail else ""
+            sap_msg = f" [{row.sap_status}]" if row.sap_status else ""
+            print(
+                f"  [{row.status}] {row.notification}: "
+                f"{row.previous_description!r} -> {row.new_description!r}"
+                f"{sap_msg} ({row.seconds}s){detail}"
+            )
+    return 1 if counts["failed"] else 0
 
 
 def _command_iw38(config: Config, args: argparse.Namespace) -> int:

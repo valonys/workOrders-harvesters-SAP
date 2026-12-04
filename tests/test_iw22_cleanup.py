@@ -384,6 +384,113 @@ class LoadCorrectionsTests(unittest.TestCase):
             with self.assertRaises(ExportError):
                 iw22_cleanup.load_corrections(empty)
 
+    def test_csv_preserves_hash_lines_inside_quoted_descriptions(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "quoted.csv"
+            path.write_text(
+                '# comment with "unmatched quote\n'
+                "Notification,New Description\n"
+                '13097355,"DECK PLATE\n'
+                '#2 AREA"\n',
+                encoding="utf-8",
+            )
+            items = iw22_cleanup.load_corrections(path)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].description, "DECK PLATE #2 AREA")
+
+    def test_txt_whitespace_record_with_comma_in_description(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "cleanup.txt"
+            path.write_text(
+                "# headerless whitespace list\n"
+                "13097355 Refit valve, port\n",
+                encoding="utf-8",
+            )
+            items = iw22_cleanup.load_corrections(path)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].notification, "13097355")
+        self.assertEqual(items[0].description, "Refit valve, port")
+
+    def test_xlsx_excludes_phonetic_rph_runs_in_shared_and_inline_strings(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            book = Path(scratch) / "phonetic.xlsx"
+            with zipfile.ZipFile(book, "w") as zf:
+                zf.writestr(
+                    "xl/workbook.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                    '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>'
+                    "</workbook>",
+                )
+                zf.writestr(
+                    "xl/_rels/workbook.xml.rels",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/>'
+                    "</Relationships>",
+                )
+                zf.writestr(
+                    "xl/sharedStrings.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<si><t>Notification</t></si>"
+                    "<si><t>New Description</t></si>"
+                    "<si><t>VALVE</t><rPh sb=\"0\" eb=\"5\"><t>PHONETIC</t></rPh></si>"
+                    "</sst>",
+                )
+                zf.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<sheetData>"
+                    '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+                    '<row r="2"><c r="A2"><v>13097355</v></c><c r="B2" t="s"><v>2</v></c></row>'
+                    '<row r="3"><c r="A3"><v>13097356</v></c>'
+                    '<c r="B3" t="inlineStr"><is><r><t>DECK</t></r>'
+                    '<rPh sb="0" eb="4"><t>HINT</t></rPh></is></c></row>'
+                    "</sheetData>"
+                    "</worksheet>",
+                )
+            items = iw22_cleanup.load_corrections(book)
+        self.assertEqual(
+            [(i.notification, i.description) for i in items],
+            [("13097355", "VALVE"), ("13097356", "DECK")],
+        )
+
+    def test_zero_padded_and_expected_description_conflicts_are_caught(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            padded_conflict = Path(scratch) / "padded_conflict.csv"
+            padded_conflict.write_text(
+                "Notification,New Description\n"
+                "13097355,FIRST TEXT\n"
+                "000013097355,SECOND TEXT\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                iw22_cleanup.load_corrections(padded_conflict)
+
+            padded_same = Path(scratch) / "padded_same.csv"
+            padded_same.write_text(
+                "Notification,New Description\n"
+                "13097355,SAME TEXT\n"
+                "000013097355,SAME TEXT\n",
+                encoding="utf-8",
+            )
+            coalesced = iw22_cleanup.load_corrections(padded_same)
+            self.assertEqual(len(coalesced), 1)
+            self.assertEqual(coalesced[0].notification, "13097355")
+
+            expected_conflict = Path(scratch) / "expected_conflict.csv"
+            expected_conflict.write_text(
+                "Notification,Expected Description,New Description\n"
+                "13097355,OLD A,NEW TEXT\n"
+                "13097355,OLD B,NEW TEXT\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                iw22_cleanup.load_corrections(expected_conflict)
+
 
 class SapDriverTests(unittest.TestCase):
     def test_apply_one_updates_and_saves_following_recorded_flow(self):
@@ -472,6 +579,33 @@ class SapDriverTests(unittest.TestCase):
             iw22_cleanup._apply_one(session, item)
         self.assertEqual(session.save_pressed, 0)
 
+    def test_apply_one_aborts_before_save_when_readback_missing_or_empty(self):
+        session = _FakeSession(current_text="OLD")
+        item = iw22_cleanup.CleanupItem("13097355", "NEW/CLEAN/TEXT")
+        # Simulate SAP clearing the description field on Enter without an error status.
+        orig_send_vkey = session.send_vkey
+
+        def _clear_on_second_enter(key: int, window: str = "wnd[0]") -> None:
+            if session.screen == "edit" and key == 0:
+                session.qmtxt_field._text = ""
+            orig_send_vkey(key, window)
+
+        session.send_vkey = _clear_on_second_enter
+        with self.assertRaises(SapError):
+            iw22_cleanup._apply_one(session, item)
+        self.assertEqual(session.save_pressed, 0)
+
+        # Simulate field disappearing after Enter.
+        session2 = _FakeSession(current_text="OLD")
+        with mock.patch.object(
+            iw22_cleanup,
+            "_optional_qmtxt_field",
+            side_effect=[session2.qmtxt_field, None],
+        ):
+            with self.assertRaises(SapError):
+                iw22_cleanup._apply_one(session2, item)
+        self.assertEqual(session2.save_pressed, 0)
+
     def test_apply_one_confirms_save_warning(self):
         session = _FakeSession(
             current_text="OLD",
@@ -482,6 +616,10 @@ class SapDriverTests(unittest.TestCase):
         )
         self.assertEqual(row.status, "updated")
         self.assertEqual(session.save_pressed, 1)
+        save_idx = session.actions.index(("press", _FakeSession.SAVE_BTN))
+        self.assertIn(("vkey", 0, "wnd[0]"), session.actions[save_idx + 1 :])
+        self.assertEqual(session.screen, "initial")
+        self.assertIn("saved", row.sap_status.lower())
 
     def test_run_isolates_row_errors_and_writes_audit_log(self):
         config = _load_config()
@@ -571,6 +709,132 @@ class SapDriverTests(unittest.TestCase):
             self.assertTrue(out.with_suffix(".xlsx").is_file())
             self.assertIn("13097355,OLD FIRST,FIRST CLEAN TEXT,updated", out.read_text(encoding="utf-8-sig"))
 
+    def test_pending_row_persisted_before_save_on_interrupt(self):
+        config = _load_config()
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            listing = root / "cleanup.csv"
+            listing.write_text(
+                "Notification,New Description\n13097355,NEW/TEXT\n",
+                encoding="utf-8",
+            )
+            out = root / "audit.csv"
+            fake_session = _FakeSession(current_text="ORIGINAL/OLD/TEXT")
+
+            class _FakeGui:
+                def session(self_inner):
+                    from contextlib import nullcontext
+
+                    return nullcontext(fake_session)
+
+            with mock.patch.object(iw22_cleanup, "resolve", return_value=""), \
+                    mock.patch.object(iw22_cleanup.SapGui, "from_config", return_value=_FakeGui()), \
+                    mock.patch.object(
+                        iw22_cleanup, "_save_notification", side_effect=KeyboardInterrupt
+                    ):
+                with self.assertRaises(KeyboardInterrupt):
+                    iw22_cleanup.run(config, listing, out)
+            csv_text = out.read_text(encoding="utf-8-sig")
+            self.assertIn("13097355,ORIGINAL/OLD/TEXT,NEW/TEXT,pending", csv_text)
+
+    def test_close_dialogs_failure_does_not_abort_batch(self):
+        config = _load_config()
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            listing = root / "cleanup.csv"
+            listing.write_text(
+                "Notification,New Description\n"
+                "13097355,FIRST\n"
+                "13097356,SECOND\n",
+                encoding="utf-8",
+            )
+            out = root / "results.csv"
+            fake_session = _FakeSession()
+            fake_session.dismiss_popups = mock.Mock(side_effect=SapError("stuck popup"))
+
+            class _FakeGui:
+                def session(self_inner):
+                    from contextlib import nullcontext
+
+                    return nullcontext(fake_session)
+
+            side_effects = [
+                SapMessageError("E", "Locked", "258"),
+                iw22_cleanup.CleanupRow(
+                    notification="13097356",
+                    previous_description="OLD",
+                    new_description="SECOND",
+                    status="updated",
+                ),
+            ]
+            with mock.patch.object(iw22_cleanup, "resolve", return_value=""), \
+                    mock.patch.object(iw22_cleanup.SapGui, "from_config", return_value=_FakeGui()), \
+                    mock.patch.object(iw22_cleanup, "_apply_one", side_effect=side_effects):
+                rows = iw22_cleanup.run(config, listing, out)
+        self.assertEqual([r.status for r in rows], ["failed", "updated"])
+        self.assertIn("Locked", rows[0].detail)
+
+    def test_keyboard_interrupt_is_not_masked_when_final_flush_fails(self):
+        config = _load_config()
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            listing = root / "cleanup.csv"
+            listing.write_text(
+                "Notification,New Description\n"
+                "13097355,FIRST\n"
+                "13097356,SECOND\n",
+                encoding="utf-8",
+            )
+            out = root / "locked.csv"
+            fake_session = _FakeSession()
+
+            class _FakeGui:
+                def session(self_inner):
+                    from contextlib import nullcontext
+
+                    return nullcontext(fake_session)
+
+            side_effects = [
+                iw22_cleanup.CleanupRow(
+                    notification="13097355",
+                    previous_description="OLD",
+                    new_description="FIRST",
+                    status="updated",
+                ),
+                KeyboardInterrupt(),
+            ]
+            with mock.patch.object(iw22_cleanup, "resolve", return_value=""), \
+                    mock.patch.object(iw22_cleanup.SapGui, "from_config", return_value=_FakeGui()), \
+                    mock.patch.object(iw22_cleanup, "_apply_one", side_effect=side_effects), \
+                    mock.patch.object(
+                        iw22_cleanup, "write_csv", side_effect=ExportError("locked in Excel")
+                    ):
+                with self.assertRaises(KeyboardInterrupt):
+                    iw22_cleanup.run(config, listing, out)
+
+    def test_rejects_overlap_unusable_destination_and_negative_limit_before_sap(self):
+        config = _load_config()
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            listing = root / "corrections.csv"
+            listing.write_text(
+                "Notification,New Description\n13097355,NEW/TEXT\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(iw22_cleanup.SapGui, "from_config") as from_cfg:
+                # Overlapping CSV input/output
+                with self.assertRaises(ConfigError):
+                    iw22_cleanup.run(config, listing, listing)
+                # Negative limit
+                with self.assertRaises(ConfigError):
+                    iw22_cleanup.run(config, listing, root / "out.csv", limit=-1)
+                # Parent path is an existing file
+                blocker = root / "not_a_dir"
+                blocker.write_text("file", encoding="utf-8")
+                with self.assertRaises(ExportError):
+                    iw22_cleanup.run(config, listing, blocker / "out.csv")
+                from_cfg.assert_not_called()
+
 
 class MockAndCliTests(unittest.TestCase):
     def test_mock_run_and_cli_integration(self):
@@ -644,6 +908,110 @@ class MockAndCliTests(unittest.TestCase):
             cfg = _load_config(f"[plan_reports]\nfolder = '{reports_dir}'\n")
             resolved = cfg.plan_report_path(iw22_cleanup.DEFAULT_OUT)
         self.assertEqual(resolved, reports_dir / "iw22_cleanup_results.csv")
+
+    def test_cli_quiet_effective_csv_path_negative_limit_and_partial_failure_exit(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cfg = root / "config.toml"
+            cfg.write_text(
+                f"[sap]\nsystem = 'FR3'\n\n"
+                f"[export]\nfolder = '{root / 'export'}'\n\n"
+                f"[runtime]\nlog_folder = '{root / 'logs'}'\n"
+                f"[plan_reports]\nfolder = '{root / 'reports'}'\n",
+                encoding="utf-8",
+            )
+            listing = root / "cleanup.csv"
+            listing.write_text(
+                "Notification,New Description\n13097355,NEW/TEXT\n",
+                encoding="utf-8",
+            )
+
+            # --out without .csv suffix reports effective .csv path
+            out_no_ext = root / "custom_results"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = cli.main(
+                    [
+                        "iw22-cleanup",
+                        "-c",
+                        str(cfg),
+                        "--mock",
+                        "--list",
+                        str(listing),
+                        "--out",
+                        str(out_no_ext),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn(f"-> {out_no_ext.with_suffix('.csv')}", buf.getvalue())
+
+            # --quiet suppresses console output
+            buf_quiet = io.StringIO()
+            with redirect_stdout(buf_quiet):
+                code_q = cli.main(
+                    [
+                        "iw22-cleanup",
+                        "-c",
+                        str(cfg),
+                        "--mock",
+                        "--quiet",
+                        "--list",
+                        str(listing),
+                    ]
+                )
+            self.assertEqual(code_q, 0)
+            self.assertEqual(buf_quiet.getvalue(), "")
+
+            # Second default run allocates a distinct rollback audit file
+            with redirect_stdout(io.StringIO()):
+                code_q2 = cli.main(
+                    [
+                        "iw22-cleanup",
+                        "-c",
+                        str(cfg),
+                        "--mock",
+                        "--quiet",
+                        "--list",
+                        str(listing),
+                    ]
+                )
+            self.assertEqual(code_q2, 0)
+            csv_reports = sorted((root / "reports").glob("iw22_cleanup_results_*.csv"))
+            self.assertEqual(len(csv_reports), 2)
+
+            # Negative --limit returns ConfigError exit code (2)
+            with redirect_stdout(io.StringIO()):
+                code_neg = cli.main(
+                    [
+                        "iw22-cleanup",
+                        "-c",
+                        str(cfg),
+                        "--mock",
+                        "--limit",
+                        "-1",
+                        "--list",
+                        str(listing),
+                    ]
+                )
+            self.assertEqual(code_neg, ConfigError.exit_code)
+
+            # Nonzero exit status whenever ANY notification fails (even if another is unchanged)
+            partial_rows = [
+                iw22_cleanup.CleanupRow("13097350", "SAME", "SAME", status="unchanged"),
+                iw22_cleanup.CleanupRow("13097355", "OLD", "NEW", status="failed", detail="locked"),
+            ]
+            with mock.patch.object(iw22_cleanup, "run", return_value=partial_rows), \
+                    redirect_stdout(io.StringIO()):
+                code_fail = cli.main(
+                    [
+                        "iw22-cleanup",
+                        "-c",
+                        str(cfg),
+                        "--list",
+                        str(listing),
+                    ]
+                )
+            self.assertEqual(code_fail, 1)
 
 
 if __name__ == "__main__":
