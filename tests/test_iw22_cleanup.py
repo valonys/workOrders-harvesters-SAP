@@ -47,6 +47,7 @@ class _FakeField:
         changeable: bool = True,
         max_length: int = 40,
         truncate_at: int = 0,
+        require_focus_to_dirty: bool = False,
     ):
         self.Id = element_id
         self.Name = name
@@ -54,8 +55,18 @@ class _FakeField:
         self.Changeable = changeable
         self.MaxLength = max_length
         self._truncate_at = truncate_at
+        self._require_focus_to_dirty = require_focus_to_dirty
         self._text = text
+        self._committed = text
+        self._dirty = False
+        self._focused = False
+        self.caretPosition = 0
+        self.focus_calls = 0
         self.Children = _FakeChildren([])
+
+    def setFocus(self) -> None:
+        self._focused = True
+        self.focus_calls += 1
 
     @property
     def text(self) -> str:
@@ -69,10 +80,26 @@ class _FakeField:
             self._text = value[: self._truncate_at]
         else:
             self._text = value
+        # Mirror real SAP GUI Scripting: without focus the dynpro field can look
+        # updated in .text while Save still treats the document as unchanged.
+        if self._focused or not self._require_focus_to_dirty:
+            self._dirty = self._text != self._committed
 
     @property
     def Text(self) -> str:
         return self._text
+
+    def commit(self) -> bool:
+        if not self._dirty:
+            return False
+        self._committed = self._text
+        self._dirty = False
+        return True
+
+    def reload_committed(self) -> None:
+        self._text = self._committed
+        self._dirty = False
+        self._focused = False
 
 
 class _FakeContainer:
@@ -102,12 +129,14 @@ class _FakeSession:
         save_statuses=None,
         use_tree_fallback: bool = False,
         locked_error: bool = False,
+        require_focus_to_dirty: bool = False,
     ):
         self.actions = []
         self.screen = "initial"
         self.qmtxt_id = qmtxt_id
         self.use_tree_fallback = use_tree_fallback
         self.locked_error = locked_error
+        self.require_focus_to_dirty = require_focus_to_dirty
         self.open_status = open_status
         self._save_statuses = list(
             save_statuses
@@ -126,6 +155,7 @@ class _FakeSession:
             changeable=changeable,
             max_length=max_length,
             truncate_at=truncate_at,
+            require_focus_to_dirty=require_focus_to_dirty,
         )
         self.label_field = _FakeField(
             qmtxt_id.replace("txtVIQMEL-QMTXT", "lblVIQMEL-QMTXT"),
@@ -188,17 +218,26 @@ class _FakeSession:
                 )
             else:
                 self.screen = "edit"
+                self.qmtxt_field.reload_committed()
                 self._status = self.open_status
         elif self.screen == "edit" and key == 0:
             if self._status.message_type == "W":
-                # Confirming the warning leaves ready for save / completes save
-                self._status = StatusMessage("S", "Notification 13097355 saved")
+                # Confirming the warning completes the pending save.
+                if self.qmtxt_field.commit():
+                    self._status = StatusMessage("S", "Notification 13097355 saved")
+                else:
+                    self._status = StatusMessage("I", "No changes were made")
                 self.screen = "initial"
 
     def press(self, element_id: str) -> None:
         self.actions.append(("press", element_id))
         if element_id == self.SAVE_BTN:
             self.save_pressed += 1
+            if not self.qmtxt_field._dirty:
+                self.qmtxt_field.reload_committed()
+                self._status = StatusMessage("I", "No changes were made")
+                self.screen = "initial"
+                return
             status = (
                 self._save_statuses.pop(0)
                 if self._save_statuses
@@ -206,6 +245,9 @@ class _FakeSession:
             )
             self._status = status
             if status.message_type.upper() == "S":
+                self.qmtxt_field.commit()
+                self.screen = "initial"
+            elif status.message_type.upper() != "W":
                 self.screen = "initial"
 
     def status(self) -> StatusMessage:
@@ -565,6 +607,9 @@ class SapDriverTests(unittest.TestCase):
         self.assertEqual(row.new_description, "A/SA/COA3/DCK2/GI23-XXX/DECK PLATE")
         self.assertEqual(session.qmtxt_field.text, "A/SA/COA3/DCK2/GI23-XXX/DECK PLATE")
         self.assertEqual(session.save_pressed, 1)
+        self.assertGreaterEqual(session.qmtxt_field.focus_calls, 1)
+        self.assertEqual(session.qmtxt_field.caretPosition, 4)
+        self.assertEqual(row.detail, "verified after reopen")
         self.assertIn("saved", row.sap_status.lower())
         self.assertEqual(
             session.actions,
@@ -574,8 +619,44 @@ class SapDriverTests(unittest.TestCase):
                 ("vkey", 0, "wnd[0]"),
                 ("vkey", 0, "wnd[0]"),
                 ("press", _FakeSession.SAVE_BTN),
+                # Post-save reopen verification (same recorded open path).
+                ("tx", "IW22"),
+                ("set_text", _FakeSession.RECORDED_QMNUM, "13097355"),
+                ("vkey", 0, "wnd[0]"),
             ],
         )
+
+    def test_apply_one_fails_when_save_does_not_persist_without_focus(self):
+        """Regression: .text alone looked updated, Save exited, SAP stayed on ST."""
+        session = _FakeSession(
+            current_text="A/ST/COA3/DCK2/GI23-XXX/DECK PLATE",
+            require_focus_to_dirty=True,
+        )
+        item = iw22_cleanup.CleanupItem("13097355", "A/SA/COA3/DCK2/GI23-XXX/DECK PLATE")
+
+        # Bypass the helper so the field is written without focus/caret, like
+        # the old driver did.
+        with mock.patch.object(
+            iw22_cleanup,
+            "_set_editable_text",
+            side_effect=lambda field, value: setattr(field, "text", value),
+        ):
+            with self.assertRaises(SapError) as ctx:
+                iw22_cleanup._apply_one(session, item)
+        self.assertIn("No changes were made", str(ctx.exception))
+        self.assertEqual(session.qmtxt_field._committed, "A/ST/COA3/DCK2/GI23-XXX/DECK PLATE")
+
+    def test_apply_one_persists_when_focus_marks_field_dirty(self):
+        session = _FakeSession(
+            current_text="A/ST/COA3/DCK2/GI23-XXX/DECK PLATE",
+            require_focus_to_dirty=True,
+        )
+        row = iw22_cleanup._apply_one(
+            session, iw22_cleanup.CleanupItem("13097355", "A/SA/COA3/DCK2/GI23-XXX/DECK PLATE")
+        )
+        self.assertEqual(row.status, "updated")
+        self.assertEqual(session.qmtxt_field._committed, "A/SA/COA3/DCK2/GI23-XXX/DECK PLATE")
+        self.assertEqual(row.detail, "verified after reopen")
 
     def test_apply_one_falls_back_to_tree_walk_for_other_subscreens(self):
         session = _FakeSession(
@@ -678,8 +759,11 @@ class SapDriverTests(unittest.TestCase):
         self.assertEqual(session.save_pressed, 1)
         save_idx = session.actions.index(("press", _FakeSession.SAVE_BTN))
         self.assertIn(("vkey", 0, "wnd[0]"), session.actions[save_idx + 1 :])
-        self.assertEqual(session.screen, "initial")
+        # Ends on the post-save reopen verification screen.
+        self.assertEqual(session.screen, "edit")
+        self.assertEqual(session.qmtxt_field.text, "NEW/CLEAN/TEXT")
         self.assertIn("saved", row.sap_status.lower())
+        self.assertEqual(row.detail, "verified after reopen")
 
     def test_apply_one_token_swap_st_to_sa_and_leaves_sa_unchanged(self):
         # ST -> SA updates and saves
