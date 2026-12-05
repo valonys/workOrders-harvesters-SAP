@@ -1,6 +1,7 @@
-"""Batch-update IW22 notification descriptions (VIQMEL-QMTXT) from a cleanup file.
+"""Optional feature: batch-update IW22 notification descriptions (VIQMEL-QMTXT).
 
-Follows the recorded FR3 IW22 flow for every notification in the input file:
+Not required for IW29 export. Follows the recorded FR3 IW22 flow for every
+notification in the input file:
   /nIW22 -> enter RIWO00-QMNUM -> Enter -> update VIQMEL-QMTXT -> Enter -> Save (btn[11])
 
 Before changing anything, each notification's current description is read and

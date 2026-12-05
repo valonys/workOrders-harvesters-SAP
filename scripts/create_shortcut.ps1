@@ -3,9 +3,9 @@
     Puts two shortcuts on the Desktop: a one-click export and the app window.
 
 .DESCRIPTION
-    "Run IW29 export now"  - does the whole job on a double-click, shows progress
-                             in a console and leaves the result on screen.
-    "SAP IW29 export"      - the app window, for changing criteria before running.
+    "Run IW29 export now"  - interactive run_now.cmd (summary + pause).
+    "SAP IW29 export"      - opens the GUI via run_gui.pyw (no console flash).
+    Scheduled jobs should keep using scripts\run_export.cmd (no pause).
 
 .EXAMPLE
     .\create_shortcut.ps1

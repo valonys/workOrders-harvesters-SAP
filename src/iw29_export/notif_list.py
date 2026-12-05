@@ -1,4 +1,7 @@
-"""Load a notification-number list from txt, csv or Excel."""
+"""Optional helper: load a notification-number list from txt, csv or Excel.
+
+Used by IW22 optional features; not required for IW29 export.
+"""
 
 from __future__ import annotations
 

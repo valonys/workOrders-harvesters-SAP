@@ -259,20 +259,18 @@ mock mode.
 ## Layout
 
 ```
-src/iw29_export/
-├── cli.py        command line entry point
-├── gui.py        the one-window desktop app
-├── pipeline.py   orchestration, locking, housekeeping
-├── sap.py        SAP GUI Scripting wrapper: attach, waits, status bar, popups
-├── iw29.py       the IW29 driver: variant, filters, execute, export
-├── source.py     source interface + the mock generator
-├── convert.py    SAP text -> typed table
-├── xlsx.py       minimal .xlsx writer (stdlib only)
-├── dataset.py    the Power BI CSV
-├── archive.py    retention and archiving
-├── files.py      atomic publish into the synced folder
-├── credentials.py, config.py, doctor.py, lock.py, logging_setup.py, errors.py
+src/iw29_export/          # Python package
+scripts/                  # CLI / Task Scheduler / Power BI helpers
+docs/REUSE.md             # core vs optional features for reuse
 ```
+
+**Core IW29 toolkit:** `sap.py`, `iw29.py`, `pipeline.py`, `convert.py`, `xlsx.py`,
+`files.py`, `dataset.py`, `archive.py`, `cli.py`, plus config/credentials/doctor.
+
+**Optional features** (kept in-tree, not required for basic export): IW22
+attachments/cleanup/lookup, IW38 harvest + FPSO KPIs, master sync, item-class
+corrections, SharePoint/Fame+ harvest, desktop GUI. See [docs/REUSE.md](docs/REUSE.md)
+and [scripts/README.md](scripts/README.md).
 
 ## Known limits
 
