@@ -1,7 +1,8 @@
-"""Build a one-sentence Scenario summary from an IW22 notification PDF.
+"""Optional feature: one-sentence Scenario summary from an IW22 notification PDF.
 
-Prefers embedded PDF text (most harvested reports already have a text layer).
-Returns an empty string when too little text is available (OCR can fill later).
+Not required for IW29 export. Prefers embedded PDF text (most harvested reports
+already have a text layer). Returns an empty string when too little text is
+available (OCR can fill later).
 """
 
 from __future__ import annotations

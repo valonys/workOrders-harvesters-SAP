@@ -1,6 +1,6 @@
-"""Harvest IW39 order lists for GIR/DAL/PAZ/CLV PG2026 variants.
+"""Optional feature: harvest IW39 order lists for GIR/DAL/PAZ/CLV PG2026 variants.
 
-Mirrors the Excel LaunchSAP.txt flow under OneDrive\\IW38:
+Not required for IW29 export. Mirrors the Excel LaunchSAP.txt flow under OneDrive\\IW38:
   /nIW39 → Outstanding+Historical → Get Variant → Execute → List/Save/File
 
 Published workbooks land in the IW38 folder as IW38_FR3_<variant>_YYYYMMDD.xlsx

@@ -1,8 +1,9 @@
-"""Copy the harvested IW29 A:N block into the master dashboard Open_NINC sheet.
+"""Optional feature: copy harvested IW29 A:N into the master Open_NINC sheet.
 
-Columns O onwards on Open_NINC are formulas (FPSO, backlog, fluid codes, naming
-checks). This step only replaces values in A2:N so those formulas keep working,
-then fills them down to match the new row count.
+Not required for basic IW29 export to SharePoint. Columns O onwards on Open_NINC
+are formulas (FPSO, backlog, fluid codes, naming checks). This step only replaces
+values in A2:N so those formulas keep working, then fills them down to match the
+new row count.
 """
 
 from __future__ import annotations

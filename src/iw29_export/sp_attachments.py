@@ -1,4 +1,6 @@
-"""Harvest SharePoint / Fame+ documents by equipment tag via Microsoft Graph.
+"""Optional feature: SharePoint / Fame+ documents by equipment tag (Microsoft Graph).
+
+Not required for IW29 export. Needs ``msal`` (see requirements-optional.txt).
 
 Flow mirrors IW22 attachments:
   tag list → search site → download all hits → tag(n).ext → merge PDFs → tag.pdf

@@ -59,7 +59,8 @@ function Write-PbiLog {
 }
 
 try {
-    $repoRoot = Split-Path -Parent $PSScriptRoot
+    # scripts/powerbi -> repo root
+    $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $cfg = Get-PbiPipelineConfig -RepoRoot $repoRoot
     $reportName = $cfg.FpsoReport
     if (-not $WorkspaceName) { $WorkspaceName = [string]$cfg.Workspace }

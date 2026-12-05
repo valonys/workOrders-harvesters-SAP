@@ -1,4 +1,7 @@
-"""Merge split notification PDFs: 13332833(1).pdf + (2).pdf → 13332833.pdf."""
+"""Optional feature: merge split notification PDFs (notif(1).pdf + (2).pdf → notif.pdf).
+
+Not required for IW29 export. Needs ``pypdf`` when merging.
+"""
 
 from __future__ import annotations
 

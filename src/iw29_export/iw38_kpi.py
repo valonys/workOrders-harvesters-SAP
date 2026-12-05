@@ -1,4 +1,6 @@
-"""Feature-engineer IW38/IW39 harvests into Performance and Backlog KPIs.
+"""Optional feature: engineer IW38/IW39 harvests into Performance and Backlog KPIs.
+
+Not required for IW29 export.
 
 Column mapping (CLV text export → business meaning):
   Order          → work order (user's col F in the wide SoW layout)

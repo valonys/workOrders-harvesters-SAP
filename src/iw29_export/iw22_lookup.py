@@ -1,4 +1,7 @@
-"""Build Excel lookup lists of harvested IW22 notification PDFs for XLOOKUP."""
+"""Optional feature: Excel lookup lists of harvested IW22 notification PDFs for XLOOKUP.
+
+Not required for IW29 export.
+"""
 
 from __future__ import annotations
 

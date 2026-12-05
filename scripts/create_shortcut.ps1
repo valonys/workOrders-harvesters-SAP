@@ -3,9 +3,8 @@
     Puts two shortcuts on the Desktop: a one-click export and the app window.
 
 .DESCRIPTION
-    "Run IW29 export now"  - does the whole job on a double-click, shows progress
-                             in a console and leaves the result on screen.
-    "SAP IW29 export"      - the app window, for changing criteria before running.
+    "Run IW29 export now"  - runs scripts\run_export.cmd (CLI entry point).
+    "SAP IW29 export"      - opens the GUI via run_gui.pyw (no console flash).
 
 .EXAMPLE
     .\create_shortcut.ps1
@@ -27,8 +26,8 @@ if (-not (Test-Path $pythonw)) { $pythonw = $python }
 $shortcuts = @(
     @{
         Name        = "Run IW29 export now"
-        Target      = Join-Path $root "run_now.cmd"
-        Arguments   = ""
+        Target      = Join-Path $root "scripts\run_export.cmd"
+        Arguments   = "run"
         Description = "Export SAP IW29 to the synced SharePoint folder"
     },
     @{

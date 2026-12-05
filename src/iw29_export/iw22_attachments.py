@@ -1,4 +1,6 @@
-"""Harvest GOS attachments from IW22 for a list of notifications.
+"""Optional feature: harvest GOS attachments from IW22 for a list of notifications.
+
+Not required for IW29 export.
 
 Flow per notification number:
   /nIW22 → enter QMNUM → Enter → GOS View Attachments → pick row → save file

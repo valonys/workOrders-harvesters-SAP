@@ -1,6 +1,6 @@
 ﻿# Shared Power BI Desktop helper: refresh the open model from CSV, save, then
 # publish/replace on the workspace without a person clicking through dialogs.
-# Dot-source from refresh_fpso_powerbi.ps1 / refresh_clv_powerbi.ps1.
+# Dot-source from refresh_fpso_powerbi.ps1 (this folder).
 
 Set-StrictMode -Version Latest
 
