@@ -1,8 +1,8 @@
-"""Idempotent Item Class corrections for FPSO lookup + fact CSVs.
+"""Optional feature: idempotent Item Class corrections for FPSO lookup + fact CSVs.
 
-Some Campaign work orders were stored as Pressure Vessel (VII). The mapping is
-explicit (Order + current class -> correct class) so re-runs are safe and the
-IW38 harvest cannot silently restore the wrong label.
+Not required for IW29 export. Some Campaign work orders were stored as Pressure
+Vessel (VII). The mapping is explicit (Order + current class -> correct class)
+so re-runs are safe and the IW38 harvest cannot silently restore the wrong label.
 """
 
 from __future__ import annotations

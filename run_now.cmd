@@ -1,15 +1,15 @@
 @echo off
-rem One-click export: no form, no options, just does the job and tells you how it
-rem went. This is also what the scheduled task runs.
+rem Interactive one-click IW29 export (Desktop shortcut / double-click).
+rem Shows a success/failure summary and waits so the window is readable.
+rem Task Scheduler should use scripts\run_export.cmd instead (no pause).
 title IW29 export
 cd /d "%~dp0"
-set "PYTHONPATH=%CD%\src;%PYTHONPATH%"
 
 echo Exporting SAP IW29 to the synced SharePoint folder...
 echo Leave SAP alone while this runs.
 echo.
 
-python -m iw29_export run
+call "%~dp0scripts\run_export.cmd" run
 set "CODE=%ERRORLEVEL%"
 
 echo.
@@ -23,5 +23,5 @@ if "%CODE%"=="0" (
 )
 
 echo.
-echo This window stays open so you can read the result. Close it when done.
-pause >nul
+pause
+exit /b %CODE%

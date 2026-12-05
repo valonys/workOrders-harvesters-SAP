@@ -22,7 +22,7 @@ if exist "%ROOT%\.venv\Scripts\python.exe" (
 
 if "%REFRESH_PBI%"=="1" (
     echo [%DATE% %TIME%] Closing Power BI Desktop so FPSO CSVs can be overwritten...
-    powershell -STA -NoProfile -ExecutionPolicy Bypass -File "%~dp0refresh_fpso_powerbi.ps1" -UnlockDataset
+    powershell -STA -NoProfile -ExecutionPolicy Bypass -File "%~dp0powerbi\refresh_fpso_powerbi.ps1" -UnlockDataset
     if errorlevel 1 (
         echo [%DATE% %TIME%] WARNING: could not unlock dataset / parse Power BI script. Harvest will still run.
     )
@@ -40,7 +40,7 @@ if not "%CODE%"=="0" (
 echo [%DATE% %TIME%] IW38 FPSO dataset refreshed.
 if "%REFRESH_PBI%"=="1" (
     echo [%DATE% %TIME%] Starting Power BI refresh/publish...
-    powershell -STA -NoProfile -ExecutionPolicy Bypass -File "%~dp0refresh_fpso_powerbi.ps1"
+    powershell -STA -NoProfile -ExecutionPolicy Bypass -File "%~dp0powerbi\refresh_fpso_powerbi.ps1"
     if errorlevel 1 (
         echo [%DATE% %TIME%] Power BI refresh/publish FAILED. CSV data is still updated. See dataset\FPSO_powerbi_last_refresh.log
         exit /b 1

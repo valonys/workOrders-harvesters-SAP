@@ -170,9 +170,12 @@ DY_HIS = true
 
 # After IW38 harvest, refresh FPSO_Inspection.pbix and publish/replace
 # to My workspace (Select is disabled until that row is chosen).
+# Driven by scripts/powerbi/refresh_fpso_powerbi.ps1 (optional ops feature).
 [powerbi]
 workspace = "My workspace"
 fpso_report = "FPSO_Inspection"
+# Seed template when FPSO_Inspection.pbix is missing under IW38\dataset.
+# Used by scripts/powerbi/refresh_fpso_powerbi.ps1 as "<clv_report>.pbix".
 clv_report = "CLV_Inspection"
 publish = true
 close_after = true

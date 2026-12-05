@@ -1,4 +1,7 @@
-"""The light desktop app: one window, one button, a live log."""
+"""Optional UX: light desktop app (one window, one button, a live log).
+
+Not required for CLI / Task Scheduler IW29 runs.
+"""
 
 from __future__ import annotations
 
