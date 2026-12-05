@@ -174,7 +174,8 @@ DY_HIS = true
 [powerbi]
 workspace = "My workspace"
 fpso_report = "FPSO_Inspection"
-# Legacy fallback PBIX name if FPSO_Inspection.pbix is missing under IW38\dataset.
+# Seed template when FPSO_Inspection.pbix is missing under IW38\dataset.
+# Used by scripts/powerbi/refresh_fpso_powerbi.ps1 as "<clv_report>.pbix".
 clv_report = "CLV_Inspection"
 publish = true
 close_after = true

@@ -37,7 +37,7 @@ core path.
 | Feature | Modules | CLI | Extra deps |
 | --- | --- | --- | --- |
 | Desktop GUI | `gui.py` | `gui` | none |
-| Master dashboard sync | `master_sync.py` | `sync-master` | none (Excel COM on Windows) |
+| Master dashboard sync | `master_sync.py` | `sync-master` / `run` when enabled | none (Excel COM on Windows). Imported lazily; safe to omit if `[master_dashboard]` stays disabled |
 | IW22 attachments | `iw22_attachments.py`, `notif_list.py`, `pdf_merge.py` | `iw22-attachments`, `iw22-merge-pdfs` | `pypdf` (merge) |
 | IW22 PDF lookup / Scenario | `iw22_lookup.py`, `iw22_scenario.py` | `iw22-lookup` | `pypdf` (text) |
 | IW22 description cleanup | `iw22_cleanup.py` | `iw22-cleanup` | none |
@@ -69,6 +69,9 @@ replaced them). See `scripts/README.md`.
 1. **Copy the toolkit:** `sap.py`, `files.py`, `xlsx.py`, `errors.py`,
    `logging_setup.py`, plus the thin patterns in `iw29.py` for a new transaction.
 2. **Keep this repo as the host:** leave optional modules in place; disable
-   unused config sections (`[sharepoint_attachments]`, `[iw38]`, `[powerbi]`).
+   unused config sections (`[sharepoint_attachments]`, `[iw38]`,
+   `[master_dashboard]`). To skip Power BI refresh/publish on the FPSO pipeline,
+   run `run_iw38_fpso_pipeline.cmd --no-pbi` (first argument). Removing
+   `[powerbi]` from config alone does **not** disable that step.
 3. **Do not** copy `scripts/powerbi/` unless the new project also drives Power BI
    Desktop UI automation — it is brittle and machine-specific.

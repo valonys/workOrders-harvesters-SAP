@@ -68,7 +68,8 @@ try {
     $iw38 = Join-Path $env:USERPROFILE "OneDrive - TotalEnergies\IW38"
     $dataset = Join-Path $iw38 "dataset"
     $stablePbix = Join-Path $dataset "$reportName.pbix"
-    $clvPbix = Join-Path $dataset "CLV_Inspection.pbix"
+    $clvReportName = if ($cfg.ClvReport) { [string]$cfg.ClvReport } else { "CLV_Inspection" }
+    $clvPbix = Join-Path $dataset "$clvReportName.pbix"
     $downloadsPbix = Join-Path $env:USERPROFILE "Downloads\$reportName.pbix"
     $stamp = Join-Path $dataset "FPSO_powerbi_last_refresh_attempt.txt"
     $script:PbiLogFile = Join-Path $dataset "FPSO_powerbi_last_refresh.log"
@@ -98,7 +99,7 @@ try {
             Write-PbiLog "Seeded $reportName.pbix from CLV template -> $stablePbix"
             Write-Host "Point the fact table at FPSO_wo_fact.csv and add a Site slicer if this is the first run."
         } else {
-            throw "No $reportName.pbix or CLV_Inspection.pbix found under $dataset"
+            throw "No $reportName.pbix or $clvReportName.pbix found under $dataset"
         }
     }
 
