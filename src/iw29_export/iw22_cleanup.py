@@ -20,16 +20,17 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from . import lock
 from .config import PROJECT_ROOT, Config
 from .credentials import resolve
 from .errors import ConfigError, ExportError, SapError
-from .files import deliver
+from .files import publish
 from .logging_setup import get_logger
 from .sap import (
     VKEY_ENTER,
@@ -38,6 +39,35 @@ from .sap import (
     SapSession,
     relative_id,
 )
+
+try:
+    from .files import deliver as deliver  # type: ignore
+except ImportError:
+    def deliver(
+        destination: Path,
+        produce: Callable[[Path], None],
+        overwrite: bool = True,
+    ) -> Path:
+        """Compatibility shim for older installs that only expose ``files.publish``."""
+        with tempfile.TemporaryDirectory(prefix="iw22-") as tmp:
+            staged = Path(tmp) / destination.name
+            produce(staged)
+            return publish(staged, destination, overwrite=overwrite)
+
+
+try:
+    from . import lock as _lock_mod
+except ImportError:  # pragma: no cover - older trees without lock.py
+    _lock_mod = None
+
+
+@contextmanager
+def _exclusive_lock(lock_path: Path, timeout_s: int = 0) -> Iterator[Path]:
+    if _lock_mod is None:
+        yield lock_path
+        return
+    with _lock_mod.exclusive(lock_path, timeout_s):
+        yield lock_path
 
 log = get_logger("iw22_cleanup")
 
@@ -256,7 +286,10 @@ def resolve_output_path(
         if target.is_dir():
             return _allocate_default_run_path(target)
         return _effective_csv_path(target)
-    default = config.plan_report_path(DEFAULT_OUT)
+    if hasattr(config, "plan_report_path"):
+        default = config.plan_report_path(DEFAULT_OUT)
+    else:
+        default = DEFAULT_OUT
     return _allocate_default_run_path(default.parent, stem=default.stem)
 
 
@@ -338,8 +371,9 @@ def run(
 
     _validate_output_destination(csv_path, xlsx_path)
     lock_path = _lock_path(config, csv_path)
+    timeout_s = int(getattr(config.runtime, "lock_timeout_s", 0) or 0)
 
-    with lock.exclusive(lock_path, config.runtime.lock_timeout_s):
+    with _exclusive_lock(lock_path, timeout_s):
         if config.runtime.mock:
             rows = [
                 _mock_row(
@@ -1221,15 +1255,18 @@ def _write_workbook(path: Path, table_rows: Sequence[Sequence[str]]) -> Path:
     from .xlsx import write
 
     def _produce(staged: Path) -> None:
-        write(
+        kwargs = dict(
             headers=COLUMNS,
             rows=table_rows,
             destination=staged,
             sheet_name="IW22 Cleanup",
             column_widths=_WIDTHS,
-            font_name=FONT_NAME,
-            font_size=FONT_SIZE,
         )
+        try:
+            write(**kwargs, font_name=FONT_NAME, font_size=FONT_SIZE)
+        except TypeError:
+            # Older xlsx.write() builds without font kwargs.
+            write(**kwargs)
 
     try:
         deliver(path, _produce)
