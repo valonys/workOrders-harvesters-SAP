@@ -130,6 +130,7 @@ class _FakeSession:
         use_tree_fallback: bool = False,
         locked_error: bool = False,
         require_focus_to_dirty: bool = False,
+        lie_about_save: bool = False,
     ):
         self.actions = []
         self.screen = "initial"
@@ -137,7 +138,9 @@ class _FakeSession:
         self.use_tree_fallback = use_tree_fallback
         self.locked_error = locked_error
         self.require_focus_to_dirty = require_focus_to_dirty
+        self.lie_about_save = lie_about_save
         self.open_status = open_status
+        self._pending_okcd = ""
         self._save_statuses = list(
             save_statuses
             if save_statuses is not None
@@ -204,6 +207,9 @@ class _FakeSession:
 
     def set_text(self, element_id: str, value: str) -> None:
         self.actions.append(("set_text", element_id, value))
+        if element_id == "wnd[0]/tbar[0]/okcd":
+            self._pending_okcd = value
+            return
         field = self.optional(element_id)
         if field is None:
             raise SapError(f"Element not found: {element_id}")
@@ -211,6 +217,13 @@ class _FakeSession:
 
     def send_vkey(self, key: int, window: str = "wnd[0]") -> None:
         self.actions.append(("vkey", key, window))
+        if key == 0 and self._pending_okcd:
+            command = self._pending_okcd.strip().upper()
+            self._pending_okcd = ""
+            if command == "/N":
+                self.screen = "menu"
+                self._status = StatusMessage("", "")
+                return
         if self.screen == "initial" and key == 0:
             if self.locked_error:
                 self._status = StatusMessage(
@@ -233,6 +246,13 @@ class _FakeSession:
         self.actions.append(("press", element_id))
         if element_id == self.SAVE_BTN:
             self.save_pressed += 1
+            if self.lie_about_save:
+                # Pretend Save succeeded while leaving the DB on the old text.
+                self.qmtxt_field._dirty = False
+                self.qmtxt_field._text = self.qmtxt_field._committed
+                self._status = StatusMessage("S", "Notification 13097355 saved")
+                self.screen = "initial"
+                return
             if not self.qmtxt_field._dirty:
                 self.qmtxt_field.reload_committed()
                 self._status = StatusMessage("I", "No changes were made")
@@ -619,12 +639,15 @@ class SapDriverTests(unittest.TestCase):
                 ("vkey", 0, "wnd[0]"),
                 ("vkey", 0, "wnd[0]"),
                 ("press", _FakeSession.SAVE_BTN),
-                # Post-save reopen verification (same recorded open path).
+                # Post-save reopen verification, then /n leave.
                 ("tx", "IW22"),
                 ("set_text", _FakeSession.RECORDED_QMNUM, "13097355"),
                 ("vkey", 0, "wnd[0]"),
+                ("set_text", "wnd[0]/tbar[0]/okcd", "/n"),
+                ("vkey", 0, "wnd[0]"),
             ],
         )
+        self.assertEqual(session.screen, "menu")
 
     def test_apply_one_fails_when_save_does_not_persist_without_focus(self):
         """Regression: .text alone looked updated, Save exited, SAP stayed on ST."""
@@ -646,6 +669,21 @@ class SapDriverTests(unittest.TestCase):
         self.assertIn("No changes were made", str(ctx.exception))
         self.assertEqual(session.qmtxt_field._committed, "A/ST/COA3/DCK2/GI23-XXX/DECK PLATE")
 
+    def test_apply_one_fails_when_save_reports_success_but_description_unchanged(self):
+        """Save status S is not enough; reopen must still see the new description."""
+        session = _FakeSession(
+            current_text="A/ST/COA3/DCK2/GI23-XXX/DECK PLATE",
+            lie_about_save=True,
+        )
+        with self.assertRaises(SapError) as ctx:
+            iw22_cleanup._apply_one(
+                session,
+                iw22_cleanup.CleanupItem("13097355", "A/SA/COA3/DCK2/GI23-XXX/DECK PLATE"),
+            )
+        self.assertIn("did not persist description", str(ctx.exception))
+        self.assertEqual(session.qmtxt_field._committed, "A/ST/COA3/DCK2/GI23-XXX/DECK PLATE")
+        self.assertEqual(session.screen, "menu")
+
     def test_apply_one_persists_when_focus_marks_field_dirty(self):
         session = _FakeSession(
             current_text="A/ST/COA3/DCK2/GI23-XXX/DECK PLATE",
@@ -657,6 +695,7 @@ class SapDriverTests(unittest.TestCase):
         self.assertEqual(row.status, "updated")
         self.assertEqual(session.qmtxt_field._committed, "A/SA/COA3/DCK2/GI23-XXX/DECK PLATE")
         self.assertEqual(row.detail, "verified after reopen")
+        self.assertEqual(session.screen, "menu")
 
     def test_apply_one_falls_back_to_tree_walk_for_other_subscreens(self):
         session = _FakeSession(
@@ -759,9 +798,9 @@ class SapDriverTests(unittest.TestCase):
         self.assertEqual(session.save_pressed, 1)
         save_idx = session.actions.index(("press", _FakeSession.SAVE_BTN))
         self.assertIn(("vkey", 0, "wnd[0]"), session.actions[save_idx + 1 :])
-        # Ends on the post-save reopen verification screen.
-        self.assertEqual(session.screen, "edit")
-        self.assertEqual(session.qmtxt_field.text, "NEW/CLEAN/TEXT")
+        # Leaves IW22 after verification so the attached session is unlocked.
+        self.assertEqual(session.screen, "menu")
+        self.assertEqual(session.qmtxt_field._committed, "NEW/CLEAN/TEXT")
         self.assertIn("saved", row.sap_status.lower())
         self.assertEqual(row.detail, "verified after reopen")
 

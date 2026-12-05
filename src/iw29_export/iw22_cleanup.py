@@ -34,6 +34,7 @@ from .errors import ConfigError, ExportError, SapError
 from .files import publish
 from .logging_setup import get_logger
 from .sap import (
+    OK_CODE,
     VKEY_ENTER,
     VKEY_F12_CANCEL,
     SapGui,
@@ -680,16 +681,30 @@ def _verify_persisted_description(
     """Re-open the notification and confirm the DB-backed description stuck.
 
     Screen readback before Save is not enough: SAP can show the typed text while
-    still treating the document as unchanged.
+    still treating the document as unchanged. Always leave IW22 afterwards so an
+    attached shared session does not keep the notification locked.
     """
     _open_notification(session, number)
-    actual = _field_text(_find_qmtxt_field(session))
-    if actual != expected:
-        raise SapError(
-            f"IW22 Save did not persist description for {number}: "
-            f"expected {expected!r}, got {actual!r}."
-        )
-    return actual
+    try:
+        actual = _field_text(_find_qmtxt_field(session))
+        if actual != expected:
+            raise SapError(
+                f"IW22 Save did not persist description for {number}: "
+                f"expected {expected!r}, got {actual!r}."
+            )
+        return actual
+    finally:
+        _leave_transaction(session)
+
+
+def _leave_transaction(session: SapSession) -> None:
+    """End the current transaction with ``/n`` (same prefix as ``start_transaction``)."""
+    try:
+        session.set_text(OK_CODE, "/n")
+        session.send_vkey(VKEY_ENTER)
+        session.dismiss_popups()
+    except Exception:
+        log.debug("Could not leave IW22 after verification", exc_info=True)
 
 
 def _set_editable_text(field: Any, value: str) -> None:
