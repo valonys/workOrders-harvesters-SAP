@@ -2,7 +2,8 @@
 
 Not required for IW29 export. Follows the recorded FR3 IW22 flow for every
 notification in the input file:
-  /nIW22 -> enter RIWO00-QMNUM -> Enter -> update VIQMEL-QMTXT -> Enter -> Save (btn[11])
+  /nIW22 -> enter RIWO00-QMNUM -> Enter -> focus+set VIQMEL-QMTXT + caret ->
+  Enter -> Save (btn[11]) -> reopen and verify the description persisted.
 
 Before changing anything, each notification's current description is read and
 recorded in the output CSV and Tw Cen MT 10 workbook so the run doubles as an
@@ -17,28 +18,60 @@ import hashlib
 import io
 import os
 import re
+import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from . import lock
 from .config import PROJECT_ROOT, Config
 from .credentials import resolve
 from .errors import ConfigError, ExportError, SapError
-from .files import deliver
+from .files import publish
 from .logging_setup import get_logger
 from .sap import (
+    OK_CODE,
     VKEY_ENTER,
     VKEY_F12_CANCEL,
     SapGui,
     SapSession,
     relative_id,
 )
+
+try:
+    from .files import deliver as deliver  # type: ignore
+except ImportError:
+    def deliver(
+        destination: Path,
+        produce: Callable[[Path], None],
+        overwrite: bool = True,
+    ) -> Path:
+        """Compatibility shim for older installs that only expose ``files.publish``."""
+        with tempfile.TemporaryDirectory(prefix="iw22-") as tmp:
+            staged = Path(tmp) / destination.name
+            produce(staged)
+            return publish(staged, destination, overwrite=overwrite)
+
+
+try:
+    from . import lock as _lock_mod
+except ImportError:  # pragma: no cover - older trees without lock.py
+    _lock_mod = None
+
+
+@contextmanager
+def _exclusive_lock(lock_path: Path, timeout_s: int = 0) -> Iterator[Path]:
+    if _lock_mod is None:
+        yield lock_path
+        return
+    with _lock_mod.exclusive(lock_path, timeout_s):
+        yield lock_path
+
 
 log = get_logger("iw22_cleanup")
 
@@ -87,6 +120,14 @@ _QMTXT_NAME = "VIQMEL-QMTXT"
 _SAVE_BUTTON = "wnd[0]/tbar[0]/btn[11]"
 _CONFIRM_BUTTON = "wnd[1]/usr/btnBUTTON_1"
 _VKEY_SAVE = 11
+
+# SAP status texts that mean Save exited without writing the description.
+_NO_CHANGE_STATUS_MARKERS = (
+    "no changes were made",
+    "no changes made",
+    "data was not changed",
+    "no data was changed",
+)
 
 _NOTIF_ALIASES = (
     "notification",
@@ -257,7 +298,10 @@ def resolve_output_path(
         if target.is_dir():
             return _allocate_default_run_path(target)
         return _effective_csv_path(target)
-    default = config.plan_report_path(DEFAULT_OUT)
+    if hasattr(config, "plan_report_path"):
+        default = config.plan_report_path(DEFAULT_OUT)
+    else:
+        default = DEFAULT_OUT
     return _allocate_default_run_path(default.parent, stem=default.stem)
 
 
@@ -339,8 +383,9 @@ def run(
 
     _validate_output_destination(csv_path, xlsx_path)
     lock_path = _lock_path(config, csv_path)
+    timeout_s = int(getattr(config.runtime, "lock_timeout_s", 0) or 0)
 
-    with lock.exclusive(lock_path, config.runtime.lock_timeout_s):
+    with _exclusive_lock(lock_path, timeout_s):
         if config.runtime.mock:
             rows = [
                 _mock_row(
@@ -544,7 +589,11 @@ def _apply_one(
             detail="would update",
         )
 
-    field.text = target
+    # Match the recorded IW22 VBS: setFocus + text + caretPosition before Enter.
+    # Assigning .text alone can leave the GUI looking updated while SAP never
+    # marks the dynpro field dirty, so Save returns cleanly and the DB stays
+    # on the old ST description.
+    _set_editable_text(field, target)
     session.send_vkey(VKEY_ENTER)
     session.dismiss_popups()
     session.raise_on_error()
@@ -576,12 +625,14 @@ def _apply_one(
         )
 
     save_status = _save_notification(session)
+    verified = _verify_persisted_description(session, item.notification, target)
     return CleanupRow(
         notification=item.notification,
         previous_description=previous,
-        new_description=target,
+        new_description=verified,
         status="updated",
         sap_status=_status_text(save_status),
+        detail="verified after reopen",
     )
 
 
@@ -611,12 +662,74 @@ def _save_notification(session: SapSession):
             _confirm_save_popups(session)
             status = session.raise_on_error()
 
+    if _looks_like_no_change_status(status):
+        raise SapError(
+            "IW22 Save reported no changes "
+            f"({status or 'empty status'}). Description was not persisted."
+        )
+
     if _still_on_edit_screen(session) and status.message_type.upper() != "S":
         raise SapError(
             "IW22 stayed on the notification screen after Save "
             f"({status or session.window_title() or 'no status'})."
         )
     return status
+
+
+def _verify_persisted_description(
+    session: SapSession, number: str, expected: str
+) -> str:
+    """Re-open the notification and confirm the DB-backed description stuck.
+
+    Screen readback before Save is not enough: SAP can show the typed text while
+    still treating the document as unchanged. Always leave IW22 afterwards so an
+    attached shared session does not keep the notification locked.
+    """
+    _open_notification(session, number)
+    try:
+        actual = _field_text(_find_qmtxt_field(session))
+        if actual != expected:
+            raise SapError(
+                f"IW22 Save did not persist description for {number}: "
+                f"expected {expected!r}, got {actual!r}."
+            )
+        return actual
+    finally:
+        _leave_transaction(session)
+
+
+def _leave_transaction(session: SapSession) -> None:
+    """End the current transaction with ``/n`` (same prefix as ``start_transaction``)."""
+    try:
+        session.set_text(OK_CODE, "/n")
+        session.send_vkey(VKEY_ENTER)
+        session.dismiss_popups()
+    except Exception:
+        log.debug("Could not leave IW22 after verification", exc_info=True)
+
+
+def _set_editable_text(field: Any, value: str) -> None:
+    """Write a GuiTextField the way the recorded IW22 VBS does."""
+    try:
+        field.setFocus()
+    except Exception:
+        pass
+    field.text = value
+    try:
+        # Recorded FR3 script: caretPosition = 4 after writing VIQMEL-QMTXT.
+        field.caretPosition = min(4, len(value))
+    except Exception:
+        try:
+            field.caretPosition = len(value)
+        except Exception:
+            pass
+
+
+def _looks_like_no_change_status(status: Any) -> bool:
+    text = str(getattr(status, "text", "") or "").strip().lower()
+    if not text:
+        return False
+    return any(marker in text for marker in _NO_CHANGE_STATUS_MARKERS)
 
 
 def _press_save(session: SapSession) -> None:
@@ -1222,15 +1335,18 @@ def _write_workbook(path: Path, table_rows: Sequence[Sequence[str]]) -> Path:
     from .xlsx import write
 
     def _produce(staged: Path) -> None:
-        write(
+        kwargs = dict(
             headers=COLUMNS,
             rows=table_rows,
             destination=staged,
             sheet_name="IW22 Cleanup",
             column_widths=_WIDTHS,
-            font_name=FONT_NAME,
-            font_size=FONT_SIZE,
         )
+        try:
+            write(**kwargs, font_name=FONT_NAME, font_size=FONT_SIZE)
+        except TypeError:
+            # Older xlsx.write() builds without font kwargs.
+            write(**kwargs)
 
     try:
         deliver(path, _produce)
