@@ -1,0 +1,59 @@
+IW22 priority — manual install (no git pull required)
+=====================================================
+
+This zip is the RUNNABLE package (Python + data + .cmd). It is NOT just the Excel list.
+
+Your project (from the earlier cleanup install):
+  C:\Users\J1125651\Projects\sap-iw29-export
+
+1. Unzip this folder anywhere, then COPY these files into that project:
+
+   FROM this package                                      TO sap-iw29-export
+   ----------------------------------------------------  ----------------------------------------------------
+   src\iw29_export\iw22_priority.py                      src\iw29_export\iw22_priority.py
+   src\iw29_export\iw22_cleanup.py                       src\iw29_export\iw22_cleanup.py
+   src\iw29_export\config.py                             src\iw29_export\config.py
+   src\iw29_export\credentials.py                        src\iw29_export\credentials.py
+   src\iw29_export\errors.py                             src\iw29_export\errors.py
+   src\iw29_export\files.py                              src\iw29_export\files.py
+   src\iw29_export\lock.py                               src\iw29_export\lock.py
+   src\iw29_export\logging_setup.py                      src\iw29_export\logging_setup.py
+   src\iw29_export\sap.py                                src\iw29_export\sap.py
+   src\iw29_export\xlsx.py                               src\iw29_export\xlsx.py
+   src\iw29_export\__init__.py                           src\iw29_export\__init__.py
+   data\iw22_priority_codes.csv                          data\iw22_priority_codes.csv
+   data\CLV_TBR_Priority.xlsx                            data\CLV_TBR_Priority.xlsx   (optional)
+   scripts\run_iw22_priority.py                          scripts\run_iw22_priority.py
+   scripts\run_iw22_priority.cmd                         scripts\run_iw22_priority.cmd
+
+2. SAP GUI must be open / scriptable, with config.toml already working
+   (same setup you used for iw22-cleanup).
+
+3. Open Command Prompt and run EXACTLY:
+
+   cd /d C:\Users\J1125651\Projects\sap-iw29-export
+
+   REM Preview — reads SAP, does NOT Save
+   scripts\run_iw22_priority.cmd --dry-run
+
+   REM Smoke 3 real Saves
+   scripts\run_iw22_priority.cmd --limit 3
+
+   REM Full 166 notifications from data\iw22_priority_codes.csv
+   scripts\run_iw22_priority.cmd
+
+   REM Or drive SAP from the Excel workbook instead of the CSV
+   scripts\run_iw22_priority.cmd --list data\CLV_TBR_Priority.xlsx --limit 3
+   scripts\run_iw22_priority.cmd --list data\CLV_TBR_Priority.xlsx
+
+4. Results:
+   data\iw22_priority_results_YYYYMMDD_HHMMSS.csv
+   data\iw22_priority_results_YYYYMMDD_HHMMSS.xlsx
+
+What the list does
+------------------
+Each row is one IW22 notification. Column B (0001 / 0002 / 0003 / 0004) is written
+into VIQMEL-QMCOD in SAP. Yes — that Excel/CSV is the update source.
+
+reference\iw22_notifs_prodPriority.vbs is the original recording only; do not run it
+for the batch.
