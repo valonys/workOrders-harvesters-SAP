@@ -25,6 +25,7 @@ COMMANDS = (
     "iw22-merge-pdfs",
     "iw22-lookup",
     "iw22-cleanup",
+    "iw22-priority",
     "iw38",
     "iw38-kpi",
     "correct-item-class",
@@ -45,6 +46,7 @@ commands:
   iw22-merge-pdfs     merge notif(1).pdf + (2).pdf + … into notif.pdf per batch folder
   iw22-lookup         rebuild per-FPSO Excel lists with Scenario summaries
   iw22-cleanup        batch-update IW22 notification descriptions (VIQMEL-QMTXT)
+  iw22-priority       batch-set IW22 coding priority codes (VIQMEL-QMCOD, e.g. 0001)
   iw38                harvest IW39 order lists for the configured PG2026 variants
   iw38-kpi            rebuild Performance/Backlog KPI workbook from the latest harvest
   correct-item-class  remap Campaign WOs that were stored as Pressure Vessel (VII)
@@ -64,6 +66,8 @@ examples:
   iw29-export iw22-lookup                rebuild GIR/DAL/PAZ/CLV lookup + Scenario
   iw29-export iw22-cleanup --dry-run     preview IW22 description updates without saving
   iw29-export iw22-cleanup --list corrections.csv
+  iw29-export iw22-priority --dry-run    preview VIQMEL-QMCOD updates from the priority list
+  iw29-export iw22-priority --list data/iw22_priority_codes.csv
   iw29-export iw38                       download configured IW38/IW39 variants
   iw29-export iw38 --variants CLV-PG2026 CLV-only harvest + KPI dataset refresh
   iw29-export iw38                       harvest GIR+DAL+PAZ+CLV + FPSO_wo_fact.csv
@@ -111,7 +115,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="archive / correct-item-class / iw22-cleanup: preview without saving changes",
+        help="archive / correct-item-class / iw22-cleanup / iw22-priority: preview without saving",
     )
     parser.add_argument(
         "--execute",
@@ -128,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--list",
         type=Path,
         dest="list_path",
-        help="iw22-cleanup: input file (.txt one notification per line, or .csv/.tsv/.xlsx)",
+        help="iw22-cleanup / iw22-priority: input file (.txt/.csv/.tsv/.xlsx)",
     )
     parser.add_argument(
         "--from-token",
@@ -147,13 +151,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         dest="limit",
-        help="iw22-cleanup: stop after N notifications (0 = all)",
+        help="iw22-cleanup / iw22-priority: stop after N notifications (0 = all)",
     )
     parser.add_argument(
         "--sheet",
         default="",
         dest="sheet",
-        help="iw22-cleanup: worksheet name when --list is an Excel workbook",
+        help="iw22-cleanup / iw22-priority: worksheet name when --list is an Excel workbook",
     )
     parser.add_argument(
         "--check-current",
@@ -230,6 +234,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "iw22-merge-pdfs": _command_iw22_merge_pdfs,
         "iw22-lookup": _command_iw22_lookup,
         "iw22-cleanup": _command_iw22_cleanup,
+        "iw22-priority": _command_iw22_priority,
         "iw38": _command_iw38,
         "iw38-kpi": _command_iw38_kpi,
         "correct-item-class": _command_correct_item_class,
@@ -467,6 +472,49 @@ def _command_iw22_cleanup(config: Config, args: argparse.Namespace) -> int:
             print(
                 f"  [{row.status}] {row.notification}: "
                 f"{row.previous_description!r} -> {row.new_description!r}"
+                f"{sap_msg} ({row.seconds}s){detail}"
+            )
+    return 1 if counts["failed"] else 0
+
+
+def _command_iw22_priority(config: Config, args: argparse.Namespace) -> int:
+    from . import iw22_priority
+
+    limit = int(getattr(args, "limit", 0) or 0)
+    if limit < 0:
+        raise ConfigError(
+            f"--limit must be 0 (unlimited) or a positive integer, got {limit}."
+        )
+
+    list_path = args.list_path or iw22_priority.DEFAULT_LIST
+    out_path = iw22_priority.resolve_output_path(config, getattr(args, "out", None))
+    rows = iw22_priority.run(
+        config,
+        list_path,
+        out_path,
+        dry_run=bool(getattr(args, "dry_run", False)),
+        limit=limit,
+        sheet=str(getattr(args, "sheet", "") or ""),
+    )
+    counts = {
+        "updated": sum(1 for row in rows if row.status == "updated"),
+        "unchanged": sum(1 for row in rows if row.status == "unchanged"),
+        "dry-run": sum(1 for row in rows if row.status == "dry-run"),
+        "skipped": sum(1 for row in rows if row.status == "skipped"),
+        "failed": sum(1 for row in rows if row.status == "failed"),
+    }
+    if not getattr(args, "quiet", False):
+        print(
+            f"IW22 priority: {counts['updated']} updated, {counts['unchanged']} unchanged, "
+            f"{counts['dry-run']} dry-run, {counts['skipped']} skipped, "
+            f"{counts['failed']} failed -> {out_path}"
+        )
+        for row in rows:
+            detail = f" ({row.detail})" if row.detail else ""
+            sap_msg = f" [{row.sap_status}]" if row.sap_status else ""
+            print(
+                f"  [{row.status}] {row.notification}: "
+                f"{row.previous_code!r} -> {row.new_code!r}"
                 f"{sap_msg} ({row.seconds}s){detail}"
             )
     return 1 if counts["failed"] else 0
