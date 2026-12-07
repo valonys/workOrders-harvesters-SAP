@@ -262,7 +262,17 @@ def run(
                             seconds=_elapsed_seconds(started),
                             detail=str(exc),
                         )
-                        cleanup._close_dialogs(session)
+                        try:
+                            cleanup._close_dialogs(session)
+                            cleanup._leave_transaction(session)
+                        except Exception:
+                            # Keep the original failure; unlock best-effort only.
+                            log.debug(
+                                "Could not leave IW22 after failed priority update "
+                                "for %s",
+                                item.notification,
+                                exc_info=True,
+                            )
                     if pending_index is not None:
                         rows[pending_index] = result
                     else:
@@ -410,12 +420,13 @@ def _save_priority(session: SapSession):
             cleanup._confirm_save_popups(session)
             status = session.raise_on_error()
 
-    if cleanup._looks_like_no_change_status(status):
-        raise SapError(
-            "IW22 Save reported no changes "
-            f"({status or 'empty status'}). Priority code was not persisted."
-        )
-    if _still_on_priority_screen(session) and status.message_type.upper() != "S":
+    # A second Save (VBS confirm path) can report "no changes" after the first
+    # Save already persisted QMCOD. Let `_verify_persisted_code` decide.
+    if (
+        _still_on_priority_screen(session)
+        and status.message_type.upper() != "S"
+        and not cleanup._looks_like_no_change_status(status)
+    ):
         raise SapError(
             "IW22 stayed on the notification screen after priority Save "
             f"({status or session.window_title() or 'no status'})."

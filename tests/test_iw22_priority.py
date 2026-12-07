@@ -240,6 +240,76 @@ class SapDriverTests(unittest.TestCase):
         self.assertIn("did not persist priority code", str(ctx.exception))
         self.assertEqual(session.qmcod_field._committed, "0000")
 
+    def test_save_priority_defers_no_change_to_verify(self):
+        session = mock.MagicMock()
+        no_change = StatusMessage("I", "No changes were made")
+        session.raise_on_error.return_value = no_change
+        with mock.patch.object(iw22_priority.cleanup, "_press_save"), mock.patch.object(
+            iw22_priority.cleanup, "_confirm_save_popups"
+        ), mock.patch.object(
+            iw22_priority, "_still_on_priority_screen", return_value=True
+        ):
+            status = iw22_priority._save_priority(session)
+        self.assertEqual(status, no_change)
+
+    def test_save_priority_still_raises_when_stuck_with_warning_status(self):
+        session = mock.MagicMock()
+        # Non-S status that is not a no-change marker, while edit screen remains.
+        stuck = StatusMessage("W", "Complete required field XYZ")
+        session.raise_on_error.return_value = stuck
+        session.window_title.return_value = "Change PM Notification"
+        with mock.patch.object(iw22_priority.cleanup, "_press_save"), mock.patch.object(
+            iw22_priority.cleanup, "_confirm_save_popups"
+        ), mock.patch.object(
+            iw22_priority, "_still_on_priority_screen", return_value=True
+        ):
+            with self.assertRaises(SapError) as ctx:
+                iw22_priority._save_priority(session)
+        self.assertIn("stayed on the notification screen", str(ctx.exception))
+
+    def test_failed_notification_leaves_transaction(self):
+        config = _load_config()
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            listing = root / "codes.csv"
+            listing.write_text(
+                "Notification,Code\n43016511,0001\n43016512,0002\n",
+                encoding="utf-8",
+            )
+            out = root / "out.csv"
+            fake_session = _PriorityFakeSession()
+
+            class _FakeGui:
+                def session(self_inner):
+                    from contextlib import nullcontext
+
+                    return nullcontext(fake_session)
+
+            leave = mock.Mock(side_effect=SapError("leave failed"))
+            side_effects = [
+                SapError("QMCOD missing"),
+                iw22_priority.PriorityRow(
+                    notification="43016512",
+                    previous_code="0000",
+                    new_code="0002",
+                    status="updated",
+                ),
+            ]
+            with mock.patch.object(iw22_priority, "resolve", return_value=""), mock.patch.object(
+                iw22_priority.SapGui, "from_config", return_value=_FakeGui()
+            ), mock.patch.object(
+                iw22_priority, "_apply_one", side_effect=side_effects
+            ), mock.patch.object(
+                iw22_priority.cleanup, "_close_dialogs"
+            ) as close_dialogs, mock.patch.object(
+                iw22_priority.cleanup, "_leave_transaction", leave
+            ):
+                rows = iw22_priority.run(config, listing, out)
+        self.assertEqual([r.status for r in rows], ["failed", "updated"])
+        self.assertIn("QMCOD missing", rows[0].detail)
+        close_dialogs.assert_called()
+        leave.assert_called()
+
     def test_run_mock_writes_audit(self):
         config = _load_config()
         with tempfile.TemporaryDirectory() as scratch:
