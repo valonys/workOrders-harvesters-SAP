@@ -1,11 +1,13 @@
 # Scripts
 
 Canonical entry points for scheduled and one-click runs.
+Job labels: [WORKFLOW.md](../WORKFLOW.md) or `python -m iw29_export catalog`.
 
 | Script | Role |
 | --- | --- |
 | `run_export.cmd` | **Primary CLI wrapper** for Task Scheduler. Passes args to `python -m iw29_export …` |
-| `../run_now.cmd` | Interactive one-click export (summary + pause). Used by Desktop shortcuts |
+| `run_iw22_priority.cmd` | Standalone IW22 QMCOD runner (same job as `iw22-priority`) |
+| `../run_now.cmd` | Interactive one-click IW29 export (summary + pause). Used by Desktop shortcuts |
 | `register_task.ps1` | Register an interactive Windows scheduled task for any CLI command |
 | `create_shortcut.ps1` | Desktop shortcuts for IW29 run + GUI |
 | `run_iw38_fpso_pipeline.cmd` | GIR+DAL+PAZ+CLV IW38 harvest → FPSO dataset → optional Power BI |

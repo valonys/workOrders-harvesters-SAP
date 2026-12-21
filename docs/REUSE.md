@@ -1,7 +1,8 @@
 # Reusing this repo
 
 This project started as a small **IW29 → SharePoint xlsx** exporter. It now
-also hosts several FPSO/ops automation features. Use this map when copying
+also hosts several FPSO/ops automation features. Operator labels and the run
+order live in [WORKFLOW.md](../WORKFLOW.md). Use this map when copying
 patterns into another project, or when deciding what to keep enabled here.
 
 ## Core (safe to reuse as a toolkit)

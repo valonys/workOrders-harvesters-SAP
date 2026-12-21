@@ -34,6 +34,7 @@ from .credentials import resolve
 from .errors import ConfigError, ExportError, SapError
 from .files import publish
 from .logging_setup import get_logger
+from .paths import IW22_CLEANUP_LIST, IW22_CLEANUP_LIST_LEGACY, first_existing
 from .sap import (
     OK_CODE,
     VKEY_ENTER,
@@ -75,7 +76,7 @@ def _exclusive_lock(lock_path: Path, timeout_s: int = 0) -> Iterator[Path]:
 
 log = get_logger("iw22_cleanup")
 
-DEFAULT_LIST = PROJECT_ROOT / "data" / "iw22_cleanup_notifications.txt"
+DEFAULT_LIST = first_existing(IW22_CLEANUP_LIST, IW22_CLEANUP_LIST_LEGACY)
 DEFAULT_OUT = PROJECT_ROOT / "data" / "iw22_cleanup_results.csv"
 
 DEFAULT_FROM_TOKEN = "ST"

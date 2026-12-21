@@ -25,13 +25,14 @@ from .config import PROJECT_ROOT, Config
 from .credentials import resolve
 from .errors import ConfigError, ExportError, SapError
 from .logging_setup import get_logger
+from .paths import IW22_PRIORITY_LIST, IW22_PRIORITY_LIST_LEGACY, first_existing
 from .sap import VKEY_ENTER, SapGui, SapSession
 
 from . import iw22_cleanup as cleanup
 
 log = get_logger("iw22_priority")
 
-DEFAULT_LIST = PROJECT_ROOT / "data" / "iw22_priority_codes.csv"
+DEFAULT_LIST = first_existing(IW22_PRIORITY_LIST, IW22_PRIORITY_LIST_LEGACY)
 DEFAULT_OUT = PROJECT_ROOT / "data" / "iw22_priority_results.csv"
 
 FONT_NAME = cleanup.FONT_NAME

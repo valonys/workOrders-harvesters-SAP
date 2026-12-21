@@ -184,9 +184,9 @@ class LoadPriorityListTests(unittest.TestCase):
         )
 
     def test_repo_clv_priority_list_loads(self):
-        path = PROJECT_ROOT / "data" / "iw22_priority_codes.csv"
+        path = PROJECT_ROOT / "data" / "iw22" / "priority_codes.csv"
         if not path.is_file():
-            self.skipTest("data/iw22_priority_codes.csv missing")
+            self.skipTest("data/iw22/priority_codes.csv missing")
         items = iw22_priority.load_priority_list(path)
         self.assertEqual(len(items), 166)
         self.assertTrue(all(item.code.startswith("000") for item in items))
