@@ -100,7 +100,7 @@ def write_sheets(
                 index,
                 safe_sheet_name(name),
                 last_cell,
-                _sheet_xml(headers, rows, last_cell, widths),
+                _sheet_xml(headers, rows, last_cell, widths, selected=index == 1),
             )
         )
 
@@ -245,12 +245,14 @@ def _sheet_xml(
     rows: Sequence[Sequence[Any]],
     last_cell: str,
     column_widths: Optional[Sequence[float]],
+    selected: bool = True,
 ) -> str:
+    selected_attr = ' tabSelected="1"' if selected else ""
     parts: List[str] = [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
         f'<dimension ref="A1:{last_cell}"/>',
-        '<sheetViews><sheetView tabSelected="1" workbookViewId="0">'
+        f'<sheetViews><sheetView{selected_attr} workbookViewId="0">'
         '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
         '<selection pane="bottomLeft" activeCell="A2" sqref="A2"/>'
         "</sheetView></sheetViews>",

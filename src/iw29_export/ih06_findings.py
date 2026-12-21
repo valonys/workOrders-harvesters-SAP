@@ -9,9 +9,12 @@ field; this module does not call one.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shutil
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +22,7 @@ from typing import Dict, Iterable, List, Optional, Sequence
 
 from . import iw22_attachments as gos
 from . import iw22_scenario
+from . import lock
 from .config import PROJECT_ROOT
 from .logging_setup import get_logger
 from .paths import DATA
@@ -31,6 +35,7 @@ EXCERPT_LIMIT = 480
 MAX_REPORTS_PER_TAG = 8
 MAX_REPORT_BYTES = 8 * 1024 * 1024
 MAX_TAG_BYTES = 24 * 1024 * 1024
+CACHE_LOCK_TIMEOUT_S = 120
 DEFAULT_CACHE = DATA / "ih06" / "findings_cache"
 
 FINDING_COLUMNS = (
@@ -52,6 +57,8 @@ _FINDING_HINT = re.compile(
     re.IGNORECASE,
 )
 _SAFE_TAG = re.compile(r"[^A-Za-z0-9._-]+")
+_ATTACHMENT_ID_COLUMNS = ("BITM_ID", "DOC_ID", "ATTA_ID", "OBJ_ID", "INSTID")
+_SKIP_DOWNLOAD_SUFFIXES = {".tmp", ".partial", ".crdownload"}
 
 
 @dataclass
@@ -89,6 +96,8 @@ class ReportBudget:
     bytes: int = 0
     texts: List[str] = field(default_factory=list)
     names: List[str] = field(default_factory=list)
+    read_names: List[str] = field(default_factory=list)
+    seen: List[str] = field(default_factory=list)
 
 
 def cache_root_for(report_path: Path) -> Path:
@@ -107,13 +116,28 @@ def safe_tag(tag: str) -> str:
     return cleaned or "tag"
 
 
+def cache_folder_name(tag: str) -> str:
+    """Readable folder name plus a digest, so two tags never share a folder."""
+    key = _tag_key(tag)
+    if not key or key in {".", ".."}:
+        raise ValueError(f"Tag {tag!r} cannot be used as a cache folder.")
+    readable = _SAFE_TAG.sub("_", key).strip("._") or "tag"
+    if readable in {".", ".."}:
+        readable = "tag"
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
+    return f"{readable}-{digest}"
+
+
 def tag_folder(cache_root: Path, tag: str) -> Path:
-    return cache_root / safe_tag(tag)
+    return cache_root / cache_folder_name(tag)
 
 
 def reset_tag_cache(cache_root: Path, tag: str) -> Path:
     """Replace this tag's report folder. Other tags stay as they are."""
-    folder = tag_folder(cache_root, tag)
+    root = cache_root.resolve()
+    folder = tag_folder(root, tag).resolve()
+    if folder == root or root not in folder.parents:
+        raise ValueError(f"Refusing to reset a cache folder outside {root}.")
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -146,14 +170,12 @@ def read_cache(cache_root: Path) -> Dict[str, Dict[str, str]]:
 def write_cache(cache_root: Path, summaries: Sequence[FindingSummary]) -> Path:
     """Replace the cache entry for each harvested tag. Do not append."""
     cache_root.mkdir(parents=True, exist_ok=True)
-    current = read_cache(cache_root)
-    for item in summaries:
-        current[_tag_key(item.tag)] = item.as_json()
     path = cache_root / "index.json"
-    path.write_text(
-        json.dumps({"tags": current}, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    with lock.exclusive(cache_root / "index.lock", CACHE_LOCK_TIMEOUT_S):
+        current = read_cache(cache_root)
+        for item in summaries:
+            current[_tag_key(item.tag)] = item.as_json()
+        _write_index(path, current)
     return path
 
 
@@ -175,17 +197,17 @@ def summarize_rows(
             getattr(row, "notification_text", ""),
         )
     )
-    reports = _unique(
+    listed = _unique(
         name
         for row in rows
         for name in str(getattr(row, "attachments", "") or "").split(";")
     )
-    reports = _unique([*reports, *report_names])
+    read = _unique(report_names)
     details = _unique(getattr(row, "detail", "") for row in rows)
 
     parts: List[str] = []
     bare = tag.strip().strip("*")
-    if orders or descriptions or reports or report_texts:
+    if orders or descriptions or listed or report_texts:
         head = bare
         if orders:
             head += f". Work order {', '.join(orders)}"
@@ -198,8 +220,8 @@ def summarize_rows(
         excerpt = _report_excerpt(text)
         if excerpt:
             parts.append(excerpt)
-    if reports and not report_texts:
-        parts.append("Reports listed: " + "; ".join(reports) + ".")
+    if listed and not report_texts:
+        parts.append("Reports listed: " + "; ".join(listed) + ".")
     if not parts:
         reason = details[0] if details else "no maintenance plan or report description"
         parts.append(f"{bare}: {reason}.")
@@ -211,14 +233,19 @@ def summarize_rows(
         work_orders=", ".join(orders),
         notifications=", ".join(notifications),
         descriptions="; ".join(descriptions),
-        reports_read="; ".join(reports),
+        reports_read="; ".join(read),
         engine=ENGINE,
         updated=datetime.now().replace(microsecond=0).isoformat(sep=" "),
         detail="; ".join(details),
     )
 
 
-def collect_open_reports(session, folder: Path, budget: ReportBudget) -> None:
+def collect_open_reports(
+    session,
+    folder: Path,
+    budget: ReportBudget,
+    source: str = "",
+) -> None:
     """Download PDFs from the attachment list already on screen.
 
     The caller opens and closes the GOS list. Files already in ``folder``
@@ -236,11 +263,15 @@ def collect_open_reports(session, folder: Path, budget: ReportBudget) -> None:
         )
         if not name or not name.lower().endswith(".pdf"):
             continue
-        if name in budget.names:
+        identity = _attachment_identity(grid, index, name, source)
+        if identity in budget.seen:
             continue
         saved = _download_row(session, grid, index, folder, name)
         grid = gos._ensure_attachment_grid(session, grid)
         if saved is None:
+            continue
+        if not _inside(saved, folder):
+            log.info("Leaving %s outside the tag cache; it is not the exported report.", saved)
             continue
         try:
             size = saved.stat().st_size
@@ -253,12 +284,14 @@ def collect_open_reports(session, folder: Path, budget: ReportBudget) -> None:
             except OSError:
                 pass
             continue
+        budget.seen.append(identity)
         budget.files += 1
         budget.bytes += size
         budget.names.append(name)
         text = iw22_scenario.extract_pdf_text(saved, max_pages=6)
         if text:
             budget.texts.append(text)
+            budget.read_names.append(name)
 
 
 def _download_row(session, grid, index: int, folder: Path, name: str) -> Optional[Path]:
@@ -268,18 +301,101 @@ def _download_row(session, grid, index: int, folder: Path, name: str) -> Optiona
     before[folder] = gos._snapshot_files(folder)
     if not gos._export_or_open(session, grid, index, folder, safe_tag(name), index + 1, name):
         return None
-    saved = gos._wait_for_new_file_any(before, timeout_s=20.0)
+    saved = _wait_for_requested_file(before, folder, name, index + 1, timeout_s=20.0)
     if saved is None:
         return None
-    target = folder / _safe_filename(name)
+    target = _destination(folder, name, index)
     if saved.resolve() != target.resolve():
-        if target.exists():
-            target.unlink()
         try:
             shutil.move(str(saved), str(target))
         except OSError:
-            return saved if saved.is_file() else None
+            return saved if _inside(saved, folder) and saved.is_file() else None
     return target if target.is_file() else None
+
+
+def _wait_for_requested_file(
+    before_by_folder: dict,
+    folder: Path,
+    name: str,
+    seq: int,
+    timeout_s: float = 20.0,
+) -> Optional[Path]:
+    """Return the exported report. Leave any other new file where it is."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        for watched, before in before_by_folder.items():
+            try:
+                for path in watched.iterdir():
+                    if not path.is_file() or path.name.startswith("~$"):
+                        continue
+                    if path.suffix.lower() in _SKIP_DOWNLOAD_SUFFIXES:
+                        continue
+                    previous = before.get(path.name)
+                    try:
+                        mtime = path.stat().st_mtime
+                    except OSError:
+                        continue
+                    if previous is not None and mtime <= previous + 0.5:
+                        continue
+                    if not gos._file_stable(path):
+                        continue
+                    if _is_requested_export(path, folder, name, seq):
+                        return path
+            except OSError:
+                continue
+        time.sleep(0.4)
+    return None
+
+
+def _is_requested_export(path: Path, folder: Path, name: str, seq: int) -> bool:
+    """Accept only the requested PDF, by folder placement or expected name."""
+    expected_prefix = f"{safe_tag(name)}({seq})".casefold()
+    lowered = path.name.casefold()
+    if lowered.startswith(expected_prefix):
+        return True
+    if path.suffix.lower() != ".pdf":
+        return False
+    return lowered in {name.casefold(), _safe_filename(name).casefold()}
+
+
+def _destination(folder: Path, name: str, index: int) -> Path:
+    base = _safe_filename(name)
+    stem = Path(base).stem or "report"
+    suffix = Path(base).suffix or ".pdf"
+    candidate = folder / f"{stem}{suffix}"
+    if not candidate.exists():
+        return candidate
+    serial = index + 1
+    while True:
+        candidate = folder / f"{stem}_{serial}{suffix}"
+        if not candidate.exists():
+            return candidate
+        serial += 1
+
+
+def _attachment_identity(grid, index: int, name: str, source: str) -> str:
+    for column in _ATTACHMENT_ID_COLUMNS:
+        value = gos._cell_text(grid, index, column)
+        if value:
+            return f"{source}|{value}"
+    return f"{source}|row{index}|{name.casefold()}"
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    try:
+        path.resolve().relative_to(folder.resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _write_index(path: Path, current: Dict[str, Dict[str, str]]) -> None:
+    staged = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    staged.write_text(
+        json.dumps({"tags": current}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(staged, path)
 
 
 def _report_excerpt(text: str) -> str:

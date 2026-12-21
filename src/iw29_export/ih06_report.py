@@ -24,7 +24,7 @@ from . import ih06_findings
 from . import iw22_attachments as gos
 from .config import PROJECT_ROOT, Config
 from .credentials import resolve
-from .errors import ExportError, SapError
+from .errors import ConfigError, ExportError, SapError
 from .files import deliver
 from .ip10 import IP10_FONT, IP10_FONT_SIZE, _elapsed_seconds, _int_attr, _visible_row
 from .ip10_called import _find_input, _field_text, _order_number
@@ -167,6 +167,10 @@ def run(
     tags: Optional[Sequence[str]] = None,
 ) -> List[ReportRow]:
     chosen = [tag.strip() for tag in (tags or ih06.load_tags(list_path)) if tag.strip()]
+    if tags is not None:
+        for tag in chosen:
+            if not ih06._is_tag(tag):
+                raise ConfigError(f"Not a functional-location tag: {tag!r}")
     cache_root = ih06_findings.cache_root_for(
         out_path if out_path.suffix.lower() == ".csv" else out_path.with_suffix(".csv")
     )
@@ -207,7 +211,7 @@ def run(
                 row.seconds = seconds
                 rows.append(row)
             report_texts[tag] = list(budget.texts)
-            report_names[tag] = list(budget.names)
+            report_names[tag] = list(budget.read_names)
             log.info("%s -> %d row(s), %ss", tag, len(found), seconds)
     summaries = summarize_report(rows, report_texts, report_names)
     ih06_findings.write_cache(cache_root, summaries)
@@ -558,11 +562,15 @@ def _fill_from_call(
         return
     row.work_order = order
     row.order_text = _order_text(session)
-    row.attachments = _attachment_names(session, folder, budget)
+    row.attachments = _attachment_names(
+        session, folder, budget, source=f"order:{order}"
+    )
     row.notification = _open_notification(session)
     if row.notification:
         row.notification_text = _notification_text(session)
-        note_files = _attachment_names(session, folder, budget)
+        note_files = _attachment_names(
+            session, folder, budget, source=f"notification:{row.notification}"
+        )
         row.attachments = _join_attachments(row.attachments, note_files)
         _back(session)
     _leave_order(session)
@@ -594,13 +602,21 @@ def _fill_from_iw33(
         if not row.order_text:
             row.order_text = _order_text(session)
         if not row.attachments:
-            row.attachments = _attachment_names(session, folder, budget)
+            row.attachments = _attachment_names(
+                session, folder, budget, source=f"order:{row.work_order}"
+            )
         if not row.notification:
             row.notification = _open_notification(session)
             if row.notification:
                 row.notification_text = row.notification_text or _notification_text(session)
                 row.attachments = _join_attachments(
-                    row.attachments, _attachment_names(session, folder, budget)
+                    row.attachments,
+                    _attachment_names(
+                        session,
+                        folder,
+                        budget,
+                        source=f"notification:{row.notification}",
+                    ),
                 )
                 _back(session)
     except Exception as exc:
@@ -723,6 +739,7 @@ def _attachment_names(
     session: SapSession,
     folder: Optional[Path] = None,
     budget: Optional[ih06_findings.ReportBudget] = None,
+    source: str = "",
 ) -> str:
     if not gos._open_attachment_list(session):
         return ""
@@ -737,7 +754,7 @@ def _attachment_names(
                 names.append(name)
     if folder is not None and budget is not None:
         try:
-            ih06_findings.collect_open_reports(session, folder, budget)
+            ih06_findings.collect_open_reports(session, folder, budget, source=source)
         except Exception as exc:
             log.info("Could not read report files: %s", exc)
     gos._close_attachment_dialogs(session)

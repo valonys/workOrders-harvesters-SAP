@@ -849,10 +849,148 @@ class Ih06ReportTests(unittest.TestCase):
             folder = ih06_findings.reset_tag_cache(root, "TO-VF-2712")
             (folder / "old.pdf").write_bytes(b"%PDF-old")
             ih06_findings.reset_tag_cache(root, "TO-VF-2712")
+            self.assertFalse((folder / "old.pdf").exists())
         self.assertEqual(cached["TO-VF-2712"]["summary"], "latest note")
         self.assertEqual(cached["TO-VF-2710"]["summary"], "other tag")
         self.assertEqual(len(cached), 2)
-        self.assertFalse((folder / "old.pdf").exists())
+
+    def test_cache_reset_rejects_parent_paths_and_keeps_distinct_folders(self):
+        from iw29_export import ih06_findings
+
+        with tempfile.TemporaryDirectory() as scratch:
+            parent = Path(scratch)
+            root = parent / "cache"
+            root.mkdir()
+            sibling = parent / "keep.txt"
+            sibling.write_text("keep", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                ih06_findings.reset_tag_cache(root, "..")
+            with self.assertRaises(ValueError):
+                ih06_findings.reset_tag_cache(root, ".")
+            self.assertTrue(sibling.is_file())
+            self.assertTrue(root.is_dir())
+            first = ih06_findings.reset_tag_cache(root, "TO/VF-2712")
+            (first / "one.pdf").write_bytes(b"%PDF-one")
+            second = ih06_findings.reset_tag_cache(root, "TO_VF-2712")
+            self.assertNotEqual(first, second)
+            self.assertTrue((first / "one.pdf").is_file())
+            self.assertFalse((second / "one.pdf").exists())
+
+    def test_reports_read_lists_only_extracted_reports(self):
+        from iw29_export import ih06_findings
+        from iw29_export.ih06_report import ReportRow
+
+        row = ReportRow(
+            tag="TO-VF-2712",
+            attachments="photo.jpg; scan.pdf; unread.pdf",
+            order_text="visual inspection",
+        )
+        summary = ih06_findings.summarize_rows(
+            "TO-VF-2712",
+            [row],
+            ["Findings: corrosion at the nozzle."],
+            ["scan.pdf"],
+        )
+        self.assertEqual(summary.reports_read, "scan.pdf")
+        self.assertNotIn("photo.jpg", summary.reports_read)
+        self.assertNotIn("unread.pdf", summary.reports_read)
+
+    def test_download_match_ignores_unrelated_files_and_keeps_colliding_names(self):
+        from iw29_export import ih06_findings
+
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch) / "tag"
+            downloads = Path(scratch) / "Downloads"
+            folder.mkdir()
+            downloads.mkdir()
+            unrelated = downloads / "invoice.pdf"
+            unrelated.write_bytes(b"%PDF-invoice")
+            exported = folder / "scan.pdf(1).pdf"
+            exported.write_bytes(b"%PDF-scan")
+            self.assertFalse(
+                ih06_findings._is_requested_export(unrelated, folder, "scan.pdf", 1)
+            )
+            self.assertTrue(
+                ih06_findings._is_requested_export(exported, folder, "scan.pdf", 1)
+            )
+            self.assertTrue(unrelated.is_file())
+            (folder / "inspection_1.pdf").write_bytes(b"%PDF-first")
+            other = ih06_findings._destination(folder, "inspection 1.pdf", 1)
+            self.assertNotEqual(other.name, "inspection_1.pdf")
+            self.assertTrue((folder / "inspection_1.pdf").is_file())
+
+    def test_concurrent_cache_writes_keep_both_tags(self):
+        import threading
+
+        from iw29_export import ih06_findings
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            errors = []
+
+            def store(tag: str) -> None:
+                try:
+                    ih06_findings.write_cache(
+                        root, [ih06_findings.FindingSummary(tag=tag, summary=tag)]
+                    )
+                except Exception as exc:
+                    errors.append(exc)
+
+            workers = [
+                threading.Thread(target=store, args=(tag,))
+                for tag in ("TO-VF-2712", "TO-VF-2710")
+            ]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join()
+            cached = ih06_findings.read_cache(root)
+        self.assertEqual(errors, [])
+        self.assertEqual(cached["TO-VF-2712"]["summary"], "TO-VF-2712")
+        self.assertEqual(cached["TO-VF-2710"]["summary"], "TO-VF-2710")
+
+    def test_cli_rejects_a_parent_path_tag(self):
+        from iw29_export import cli
+
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            config = folder / "config.toml"
+            config.write_text("[sap]\nsystem = 'FR3'\n\n[runtime]\nmock = true\n", encoding="utf-8")
+            sibling = folder / "keep.txt"
+            sibling.write_text("keep", encoding="utf-8")
+            code = cli.main(
+                [
+                    "ih06-report",
+                    "-c",
+                    str(config),
+                    "--mock",
+                    "--tags",
+                    "..",
+                    "--out",
+                    str(folder / "report.csv"),
+                    "-q",
+                ]
+            )
+            self.assertNotEqual(code, 0)
+            self.assertTrue(sibling.is_file())
+
+    def test_workbook_selects_only_the_first_sheet(self):
+        from iw29_export import xlsx
+
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "report.xlsx"
+            xlsx.write_sheets(
+                [
+                    ("IH06 report", ["Tag"], [["TO-VF-2712"]], [18]),
+                    ("Findings", ["Tag"], [["TO-VF-2712"]], [18]),
+                ],
+                path,
+            )
+            archive = zipfile.ZipFile(path)
+            first = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            second = archive.read("xl/worksheets/sheet2.xml").decode("utf-8")
+        self.assertIn('tabSelected="1"', first)
+        self.assertNotIn("tabSelected", second)
 
     def test_cli_json_summary_is_the_notes_text(self):
         import io
