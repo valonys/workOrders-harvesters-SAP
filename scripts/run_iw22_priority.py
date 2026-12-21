@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         dest="list_path",
         default=None,
-        help="priority .csv/.xlsx (default: data/iw22_priority_codes.csv)",
+        help="priority .csv/.xlsx (default: data/iw22/priority_codes.csv)",
     )
     parser.add_argument("--out", type=Path, default=None, help="audit CSV path or folder")
     parser.add_argument("--dry-run", action="store_true", help="preview without saving")

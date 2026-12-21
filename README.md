@@ -1,8 +1,17 @@
-# SAP IW29 export
+# SAP harvester suite
 
-A small Windows app that runs SAP transaction **IW29**, exports the result list,
-and drops a clean `.xlsx` into a OneDrive-synced SharePoint folder. It has a
-one-window desktop UI for ad-hoc runs and a CLI for Task Scheduler.
+Windows SAP GUI automation for plant-maintenance harvests and updates.
+**Start with [WORKFLOW.md](WORKFLOW.md)** — every job, SAP transaction, label,
+and description is listed there. Print the same map:
+
+```powershell
+python -m iw29_export catalog
+```
+
+The original core job is still **IW29**: export the notification list and drop a
+clean `.xlsx` into a OneDrive-synced SharePoint folder. The same CLI also runs
+**IW22** notification jobs and **IW39** order-list harvests (CLI name `iw38`).
+The Python package name `iw29_export` is historical.
 
 ![The desktop app after a run](docs/app.png)
 
@@ -83,15 +92,20 @@ does not match, the log names the element so you can correct it.
 
 ## Commands
 
-| Command | What it does |
-| --- | --- |
-| `run` (default) | Export the report |
-| `check` | Verify SAP, folders, credentials and selection without running anything |
-| `iw22-cleanup` | Swap `/ST/` to `/SA/` (leaving `/SA/` as-is) in IW22 descriptions from `data/iw22_cleanup_notifications.txt`, or upload explicit descriptions from CSV/XLSX |
-| `iw22-priority` | Set IW22 coding priority `VIQMEL-QMCOD` (e.g. `0001`) from `data/iw22_priority_codes.csv` (Notification + code) |
-| `archive` | Housekeeping only; add `--dry-run` to see what would move |
-| `gui` | Open the desktop app |
-| `store-password` / `forget-password` | Manage the SAP password in Windows Credential Manager |
+Full labelled list: [WORKFLOW.md](WORKFLOW.md) or `python -m iw29_export catalog`.
+
+| Command | SAP | What it does |
+| --- | --- | --- |
+| `run` (default) | IW29 | Export the notification list |
+| `check` | — | Verify SAP, folders, credentials and selection without running anything |
+| `iw22-attachments` | IW22 | Harvest GOS attachments for listed notifications |
+| `iw22-cleanup` | IW22 | Swap `/ST/` to `/SA/` in descriptions from `data/iw22/cleanup_notifications.txt` |
+| `iw22-priority` | IW22 | Set `VIQMEL-QMCOD` from `data/iw22/priority_codes.csv` |
+| `iw38` | IW39 | Harvest order lists (CLI/folder name stays IW38) |
+| `iw38-kpi` | — | Rebuild Performance/Backlog KPIs from the latest harvest |
+| `archive` | — | Housekeeping only; add `--dry-run` to see what would move |
+| `gui` | IW29 / IW39 | Open the desktop app |
+| `store-password` / `forget-password` | — | Manage the SAP password in Windows Credential Manager |
 
 Useful flags: `--mock`, `--days 7`, `--date-from 2026-07-01`, `--out <folder>`,
 `--variant ZDAILY`, `--no-archive`, `--no-dataset`, `-q`.
@@ -260,9 +274,13 @@ mock mode.
 ## Layout
 
 ```
-src/iw29_export/          # Python package
+WORKFLOW.md               # labelled map of every harvester
+src/iw29_export/          # Python package (historical name)
+data/iw22/                # IW22 cleanup + priority inputs
+data/item_class/          # Item Class correction map
 scripts/                  # CLI / Task Scheduler / Power BI helpers
 docs/REUSE.md             # core vs optional features for reuse
+docs/recordings/          # SAP GUI VBS recordings (reference only)
 ```
 
 **Core IW29 toolkit:** `sap.py`, `iw29.py`, `pipeline.py`, `convert.py`, `xlsx.py`,

@@ -8,82 +8,25 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from . import __version__, archive, credentials, doctor, logging_setup, pipeline
+from . import __version__, archive, catalog, credentials, doctor, logging_setup, pipeline
 from .config import Config
 from .errors import ConfigError, EmptyResultError, Iw29Error
 from .logging_setup import get_logger
 
 log = get_logger("cli")
 
-
-COMMANDS = (
-    "run",
-    "check",
-    "inspect",
-    "sync-master",
-    "iw22-attachments",
-    "iw22-merge-pdfs",
-    "iw22-lookup",
-    "iw22-cleanup",
-    "iw22-priority",
-    "iw38",
-    "iw38-kpi",
-    "correct-item-class",
-    "sp-attachments",
-    "archive",
-    "gui",
-    "store-password",
-    "forget-password",
-)
-
-_EPILOG = """\
-commands:
-  run                 export the report (default when no command is given)
-  check               verify SAP, folders and credentials without running anything
-  inspect             open the transaction and dump the real screen element ids
-  sync-master         copy the latest harvest A2:N into the master Open_NINC sheet
-  iw22-attachments    open each notification in IW22 and harvest its GOS attachment
-  iw22-merge-pdfs     merge notif(1).pdf + (2).pdf + … into notif.pdf per batch folder
-  iw22-lookup         rebuild per-FPSO Excel lists with Scenario summaries
-  iw22-cleanup        batch-update IW22 notification descriptions (VIQMEL-QMTXT)
-  iw22-priority       batch-set IW22 coding priority codes (VIQMEL-QMCOD, e.g. 0001)
-  iw38                harvest IW39 order lists for the configured PG2026 variants
-  iw38-kpi            rebuild Performance/Backlog KPI workbook from the latest harvest
-  correct-item-class  remap Campaign WOs that were stored as Pressure Vessel (VII)
-  sp-attachments      search SharePoint for Fame+ tags and harvest/merge documents
-  archive             only file away old reports
-  gui                 open the desktop app
-  store-password      save the SAP password in Windows Credential Manager
-  forget-password     remove the stored SAP password
-
-examples:
-  iw29-export --mock                     try the whole flow with generated data
-  iw29-export check                      pre-flight the setup
-  iw29-export run --days 7               last 7 days into the synced folder
-  iw29-export sync-master                refresh Open_NINC from the latest harvest
-  iw29-export iw22-attachments           harvest attachments for the configured list
-  iw29-export iw22-merge-pdfs --batch GIR
-  iw29-export iw22-lookup                rebuild GIR/DAL/PAZ/CLV lookup + Scenario
-  iw29-export iw22-cleanup --dry-run     preview IW22 description updates without saving
-  iw29-export iw22-cleanup --list corrections.csv
-  iw29-export iw22-priority --dry-run    preview VIQMEL-QMCOD updates from the priority list
-  iw29-export iw22-priority --list data/iw22_priority_codes.csv
-  iw29-export iw38                       download configured IW38/IW39 variants
-  iw29-export iw38 --variants CLV-PG2026 CLV-only harvest + KPI dataset refresh
-  iw29-export iw38                       harvest GIR+DAL+PAZ+CLV + FPSO_wo_fact.csv
-  iw29-export iw38-kpi                   rebuild CLV Performance/Backlog smoke KPIs
-  iw29-export iw38-kpi --variants GIR-PG2026 DAL-PG2026 PAZ-PG2026 CLV-PG2026
-  iw29-export correct-item-class --dry-run
-  iw29-export correct-item-class --orders 73232811 73234290
-  iw29-export sp-attachments --tags EC511B EC830 DA973
-  iw29-export archive --dry-run          show what housekeeping would do
-"""
+COMMANDS = catalog.command_names()
+_EPILOG = catalog.cli_epilog()
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="iw29-export",
-        description="Export a SAP IW29 notification list into a SharePoint-synced folder.",
+        description=(
+            "SAP GUI harvester suite: IW29 notification lists, IW22 notification "
+            "jobs, IW39 order lists (CLI name iw38), and related ops commands. "
+            "Run `catalog` for the labelled map."
+        ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -132,7 +75,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--list",
         type=Path,
         dest="list_path",
-        help="iw22-cleanup / iw22-priority: input file (.txt/.csv/.tsv/.xlsx)",
+        help=(
+            "iw22-cleanup / iw22-priority: input file (.txt/.csv/.tsv/.xlsx). "
+            "Defaults: data/iw22/cleanup_notifications.txt and data/iw22/priority_codes.csv"
+        ),
     )
     parser.add_argument(
         "--from-token",
@@ -215,6 +161,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     command = args.command or "run"
 
+    if command == "catalog":
+        print(catalog.format_catalog(), end="")
+        return 0
+
     try:
         config = _load_config(args)
     except Iw29Error as exc:
@@ -243,6 +193,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "gui": _command_gui,
         "store-password": _command_store_password,
         "forget-password": _command_forget_password,
+        "catalog": _command_catalog,
     }
 
     try:
@@ -673,6 +624,12 @@ def _command_forget_password(config: Config, args: argparse.Namespace) -> int:
     del args
     removed = credentials.forget(config)
     print("Removed." if removed else "Nothing was stored.")
+    return 0
+
+
+def _command_catalog(config: Config, args: argparse.Namespace) -> int:
+    del config, args
+    print(catalog.format_catalog(), end="")
     return 0
 
 

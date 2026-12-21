@@ -15,6 +15,11 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .logging_setup import get_logger
+from .paths import (
+    ITEM_CLASS_CORRECTIONS,
+    ITEM_CLASS_CORRECTIONS_LEGACY,
+    first_existing,
+)
 
 log = get_logger("item_class_fix")
 
@@ -24,8 +29,7 @@ MAPPING_NAME = "item_class_corrections.csv"
 FACT_NAME = "FPSO_wo_fact.csv"
 LOOKUP_NAME = "FPSO_item_class_lookup.csv"
 MATRIX_NAME = "FPSO_backlog_matrix.csv"
-
-_REPO_MAPPING = Path(__file__).resolve().parents[2] / "data" / MAPPING_NAME
+_REPO_MAPPING = first_existing(ITEM_CLASS_CORRECTIONS, ITEM_CLASS_CORRECTIONS_LEGACY)
 
 
 @dataclass(frozen=True)
