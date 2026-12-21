@@ -7,7 +7,8 @@ order attachments, opens the notification, and can reopen the order in IW33.
 
 This command does that path for every tag in the text list and writes one
 report row per schedule call. A call that has no work order still gets a row.
-Tags live in data/ih06/report_tags.txt, one per line.
+Each tag also gets one findings summary, written to the Findings sheet and
+replaced in the per-tag cache. Tags live in data/ih06/report_tags.txt.
 """
 
 from __future__ import annotations
@@ -16,15 +17,16 @@ import csv
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import ih06
+from . import ih06_findings
 from . import iw22_attachments as gos
 from .config import PROJECT_ROOT, Config
 from .credentials import resolve
 from .errors import ExportError, SapError
 from .files import deliver
-from .ip10 import _elapsed_seconds, _int_attr, _visible_row, write_plan_workbook
+from .ip10 import IP10_FONT, IP10_FONT_SIZE, _elapsed_seconds, _int_attr, _visible_row
 from .ip10_called import _find_input, _field_text, _order_number
 from .ip10_internal import (
     SINGLE_ITEM_ROW,
@@ -67,6 +69,7 @@ _WIDTHS = (18, 28, 18, 16, 28, 10, 14, 20, 14, 28, 16, 36, 10, 36)
 _ORDER_FIELD = "wnd[0]/usr/ctxtCAUFVD-AUFNR"
 _NOTIFICATION_BUTTON = "ICON_NTF"
 _NOTIFICATION_NAMES = ("RIWO00-QMNUM", "VIQMEL-QMNUM", "QMNUM")
+_NOTIFICATION_TEXT = ("VIQMEL-QMTXT", "RIWO00-QMTXT", "QMTXT")
 _LONG_TEXT = (
     "wnd[0]/usr/subSUB_ALL:SAPLCOIH:3001/ssubSUB_LEVEL:SAPLCOIH:1100/"
     "subSUB_KOPF:SAPLCOIH:1102/subSUB_TEXT:SAPLCOIH:1103/cntlLTEXT/shell"
@@ -86,6 +89,7 @@ class ReportRow:
     work_order: str = ""
     order_text: str = ""
     notification: str = ""
+    notification_text: str = ""
     attachments: str = ""
     seconds: str = ""
     detail: str = ""
@@ -99,9 +103,14 @@ class ScheduleCall:
     scheduling_type: str
 
 
-def write_csv(path: Path, rows: Sequence[ReportRow]) -> Path:
+def write_csv(
+    path: Path,
+    rows: Sequence[ReportRow],
+    summaries: Optional[Sequence[ih06_findings.FindingSummary]] = None,
+) -> Path:
     csv_path = path if path.suffix.lower() == ".csv" else path.with_suffix(".csv")
     table_rows = [_table_row(row) for row in rows]
+    findings = list(summaries) if summaries is not None else summarize_report(rows)
 
     def _produce(staged: Path) -> None:
         with staged.open("w", encoding="utf-8-sig", newline="") as handle:
@@ -115,14 +124,39 @@ def write_csv(path: Path, rows: Sequence[ReportRow]) -> Path:
         log.warning("Could not overwrite %s; it is open elsewhere.", csv_path.name)
         raise
     log.info("Wrote %d row(s) to %s", len(rows), csv_path)
-    write_plan_workbook(
-        csv_path.with_suffix(".xlsx"),
-        table_rows,
-        headers=COLUMNS,
-        column_widths=_WIDTHS,
-        sheet_name="IH06 report",
-    )
+    _write_findings_csv(csv_path, findings)
+    _write_report_workbook(csv_path, table_rows, findings)
     return csv_path
+
+
+def findings_csv_path(report_csv: Path) -> Path:
+    return report_csv.with_name(report_csv.stem + "_findings.csv")
+
+
+def summarize_report(
+    rows: Sequence[ReportRow],
+    report_texts: Optional[Dict[str, List[str]]] = None,
+    report_names: Optional[Dict[str, List[str]]] = None,
+) -> List[ih06_findings.FindingSummary]:
+    grouped: Dict[str, List[ReportRow]] = {}
+    order: List[str] = []
+    for row in rows:
+        key = row.tag.strip()
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(row)
+    texts = report_texts or {}
+    names = report_names or {}
+    return [
+        ih06_findings.summarize_rows(
+            tag,
+            grouped[tag],
+            texts.get(tag, ()),
+            names.get(tag, ()),
+        )
+        for tag in order
+    ]
 
 
 def run(
@@ -130,11 +164,27 @@ def run(
     list_path: Path,
     out_path: Path,
     password: Optional[str] = None,
+    tags: Optional[Sequence[str]] = None,
 ) -> List[ReportRow]:
-    tags = ih06.load_tags(list_path)
+    chosen = [tag.strip() for tag in (tags or ih06.load_tags(list_path)) if tag.strip()]
+    cache_root = ih06_findings.cache_root_for(
+        out_path if out_path.suffix.lower() == ".csv" else out_path.with_suffix(".csv")
+    )
+    report_texts: Dict[str, List[str]] = {}
+    report_names: Dict[str, List[str]] = {}
     if config.runtime.mock:
-        rows = [_mock_row(tag) for tag in tags]
-        write_csv(out_path, rows)
+        rows = [_mock_row(tag) for tag in chosen]
+        for tag in chosen:
+            ih06_findings.reset_tag_cache(cache_root, tag)
+            if not tag.strip("*").upper().endswith("0"):
+                report_texts[tag] = [
+                    "Inspection report. Findings: visual inspection complete. "
+                    "No further description was stored with the mock attachment."
+                ]
+                report_names[tag] = ["inspection-report.pdf"]
+        summaries = summarize_report(rows, report_texts, report_names)
+        ih06_findings.write_cache(cache_root, summaries)
+        write_csv(out_path, rows, summaries)
         return rows
 
     secret = password if password is not None else resolve(config)
@@ -142,11 +192,13 @@ def run(
     rows: List[ReportRow] = []
     with gui.session() as session:
         session.maximise()
-        for index, tag in enumerate(tags, start=1):
-            log.info("[%d/%d] %s", index, len(tags), tag)
+        for index, tag in enumerate(chosen, start=1):
+            log.info("[%d/%d] %s", index, len(chosen), tag)
             started = time.perf_counter()
+            folder = ih06_findings.reset_tag_cache(cache_root, tag)
+            budget = ih06_findings.ReportBudget()
             try:
-                found = _report_tag(session, tag)
+                found = _report_tag(session, tag, folder, budget)
             except Exception as exc:
                 log.exception("Failed on tag %s", tag)
                 found = [ReportRow(tag=tag, detail=str(exc))]
@@ -154,8 +206,12 @@ def run(
             for row in found:
                 row.seconds = seconds
                 rows.append(row)
+            report_texts[tag] = list(budget.texts)
+            report_names[tag] = list(budget.names)
             log.info("%s -> %d row(s), %ss", tag, len(found), seconds)
-    write_csv(out_path, rows)
+    summaries = summarize_report(rows, report_texts, report_names)
+    ih06_findings.write_cache(cache_root, summaries)
+    write_csv(out_path, rows, summaries)
     return rows
 
 
@@ -175,11 +231,17 @@ def _mock_row(tag: str) -> ReportRow:
         work_order="63271454",
         order_text=f"{bare} called order",
         notification="10000001",
+        notification_text=f"{bare} visual inspection complete",
         attachments="inspection-report.pdf",
     )
 
 
-def _report_tag(session: SapSession, tag: str) -> List[ReportRow]:
+def _report_tag(
+    session: SapSession,
+    tag: str,
+    folder: Optional[Path] = None,
+    budget: Optional[ih06_findings.ReportBudget] = None,
+) -> List[ReportRow]:
     location, plans, missed = _plans_for_tag(session, tag)
     if missed:
         return [ReportRow(tag=tag, functional_location=location, detail=missed)]
@@ -195,7 +257,7 @@ def _report_tag(session: SapSession, tag: str) -> List[ReportRow]:
     rows: List[ReportRow] = []
     for plan in plans:
         try:
-            rows.extend(_report_plan(session, tag, location, plan))
+            rows.extend(_report_plan(session, tag, location, plan, folder, budget))
         except Exception as exc:
             log.exception("Failed on %s plan %s", tag, plan)
             rows.append(
@@ -301,14 +363,21 @@ def _location_column(titled: dict) -> str:
 
 
 def _report_plan(
-    session: SapSession, tag: str, location: str, plan: str
+    session: SapSession,
+    tag: str,
+    location: str,
+    plan: str,
+    folder: Optional[Path] = None,
+    budget: Optional[ih06_findings.ReportBudget] = None,
 ) -> List[ReportRow]:
     _open_plan(session, plan)
     overview = _read_items(session)
     rows: List[ReportRow] = []
     for absolute, item_id, text in overview:
         rows.extend(
-            _report_item(session, tag, location, plan, absolute, item_id, text)
+            _report_item(
+                session, tag, location, plan, absolute, item_id, text, folder, budget
+            )
         )
     if not rows:
         rows.append(
@@ -330,6 +399,8 @@ def _report_item(
     absolute: int,
     item_id: str,
     text: str,
+    folder: Optional[Path] = None,
+    budget: Optional[ih06_findings.ReportBudget] = None,
 ) -> List[ReportRow]:
     if not _show_item_calls(session, plan, absolute):
         return [
@@ -369,7 +440,7 @@ def _report_item(
             scheduling_type=call.scheduling_type,
         )
         try:
-            _fill_from_call(session, call, row)
+            _fill_from_call(session, call, row, folder, budget)
         except Exception as exc:
             log.info("Call %s on %s: %s", call.number or call.absolute, plan, exc)
             row.detail = str(exc)
@@ -471,6 +542,8 @@ def _fill_from_call(
     session: SapSession,
     call: ScheduleCall,
     row: ReportRow,
+    folder: Optional[Path] = None,
+    budget: Optional[ih06_findings.ReportBudget] = None,
 ) -> None:
     if not _select_call_row(session, call.absolute):
         row.detail = "could not select the schedule call"
@@ -485,18 +558,24 @@ def _fill_from_call(
         return
     row.work_order = order
     row.order_text = _order_text(session)
-    row.attachments = _attachment_names(session)
+    row.attachments = _attachment_names(session, folder, budget)
     row.notification = _open_notification(session)
     if row.notification:
-        note_files = _attachment_names(session)
+        row.notification_text = _notification_text(session)
+        note_files = _attachment_names(session, folder, budget)
         row.attachments = _join_attachments(row.attachments, note_files)
         _back(session)
     _leave_order(session)
     if row.work_order and not row.notification:
-        _fill_from_iw33(session, row)
+        _fill_from_iw33(session, row, folder, budget)
 
 
-def _fill_from_iw33(session: SapSession, row: ReportRow) -> None:
+def _fill_from_iw33(
+    session: SapSession,
+    row: ReportRow,
+    folder: Optional[Path] = None,
+    budget: Optional[ih06_findings.ReportBudget] = None,
+) -> None:
     """Reopen the order in IW33 when Calls left the notification unread."""
     if not row.work_order:
         return
@@ -515,12 +594,13 @@ def _fill_from_iw33(session: SapSession, row: ReportRow) -> None:
         if not row.order_text:
             row.order_text = _order_text(session)
         if not row.attachments:
-            row.attachments = _attachment_names(session)
+            row.attachments = _attachment_names(session, folder, budget)
         if not row.notification:
             row.notification = _open_notification(session)
             if row.notification:
+                row.notification_text = row.notification_text or _notification_text(session)
                 row.attachments = _join_attachments(
-                    row.attachments, _attachment_names(session)
+                    row.attachments, _attachment_names(session, folder, budget)
                 )
                 _back(session)
     except Exception as exc:
@@ -630,7 +710,20 @@ def _open_notification(session: SapSession) -> str:
     return _order_number(session.window_title())
 
 
-def _attachment_names(session: SapSession) -> str:
+def _notification_text(session: SapSession) -> str:
+    user = session.optional("wnd[0]/usr")
+    for name in _NOTIFICATION_TEXT:
+        text = _field_text(_find_input(user, name)).strip()
+        if text:
+            return text
+    return ""
+
+
+def _attachment_names(
+    session: SapSession,
+    folder: Optional[Path] = None,
+    budget: Optional[ih06_findings.ReportBudget] = None,
+) -> str:
     if not gos._open_attachment_list(session):
         return ""
     grid = gos._attachment_grid(session)
@@ -642,6 +735,11 @@ def _attachment_names(session: SapSession) -> str:
             )
             if name:
                 names.append(name)
+    if folder is not None and budget is not None:
+        try:
+            ih06_findings.collect_open_reports(session, folder, budget)
+        except Exception as exc:
+            log.info("Could not read report files: %s", exc)
     gos._close_attachment_dialogs(session)
     return "; ".join(names)
 
@@ -731,6 +829,60 @@ def _control_text(node) -> str:
         if value:
             return value
     return ""
+
+
+def _write_findings_csv(
+    report_csv: Path, summaries: Sequence[ih06_findings.FindingSummary]
+) -> Path:
+    path = findings_csv_path(report_csv)
+
+    def _produce(staged: Path) -> None:
+        with staged.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(ih06_findings.FINDING_COLUMNS)
+            writer.writerows(item.as_row() for item in summaries)
+
+    try:
+        deliver(path, _produce)
+    except (PermissionError, ExportError):
+        log.warning("Could not overwrite %s; it is open elsewhere.", path.name)
+        raise
+    log.info("Wrote %d finding summary row(s) to %s", len(summaries), path)
+    return path
+
+
+def _write_report_workbook(
+    report_csv: Path,
+    table_rows: Sequence[Sequence[str]],
+    summaries: Sequence[ih06_findings.FindingSummary],
+) -> Path:
+    from .xlsx import write_sheets
+
+    path = report_csv.with_suffix(".xlsx")
+
+    def _produce(staged: Path) -> None:
+        write_sheets(
+            (
+                ("IH06 report", COLUMNS, table_rows, _WIDTHS),
+                (
+                    "Findings",
+                    ih06_findings.FINDING_COLUMNS,
+                    [item.as_row() for item in summaries],
+                    ih06_findings.FINDING_WIDTHS,
+                ),
+            ),
+            staged,
+            font_name=IP10_FONT,
+            font_size=IP10_FONT_SIZE,
+        )
+
+    try:
+        deliver(path, _produce)
+    except (PermissionError, ExportError):
+        log.warning("Could not overwrite %s; it is open elsewhere.", path.name)
+        return path
+    log.info("Wrote %s with a Findings sheet", path.name)
+    return path
 
 
 def _table_row(row: ReportRow) -> List[str]:

@@ -13,5 +13,6 @@ runs and `[plan_reports]` keep working.
 | `ip10/wo_plans.txt` | `ip10-wo` |
 | `ih06/tags.txt` | `ih06` |
 | `ih06/report_tags.txt` | `ih06-report` |
+| `ih06/findings_cache/` | Latest IH06 report files and one findings summary per tag |
 
 See [WORKFLOW.md](../WORKFLOW.md).

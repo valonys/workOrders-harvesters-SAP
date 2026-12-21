@@ -251,10 +251,14 @@ HARVESTERS: Tuple[Harvester, ...] = (
             "location and its maintenance items, reads every schedule call "
             "on IP02, and records the Calls work order, notification, and "
             "attachment names. Reopens the order in IW33 when the call "
-            "screen did not show the notification."
+            "screen did not show the notification. Summarizes the "
+            "descriptions and report text it found into one findings note "
+            "per tag. The note uses fixed rules now; a later language model "
+            "can fill the same summary. Each harvest replaces that tag's "
+            "cached reports and does not keep older copies."
         ),
         reads="data/ih06/report_tags.txt",
-        writes="data/ih06_tag_report.csv / .xlsx",
+        writes="data/ih06_tag_report.csv / .xlsx (Findings sheet)",
         group="IH06 functional locations",
     ),
     Harvester(
@@ -465,6 +469,9 @@ def format_catalog(*, markdown: bool = False) -> str:
         lines.append("| `data/ih06/tags.txt` | IH06 functional-location tags |")
         lines.append(
             "| `data/ih06/report_tags.txt` | IH06 tags for the order and notification report |"
+        )
+        lines.append(
+            "| `data/ih06/findings_cache/` | Latest report files and one findings summary per tag |"
         )
         lines.append("| `data/iw22_cleanup_results_*.csv` | Cleanup audit (runtime) |")
         lines.append("| `data/iw22_priority_results_*.csv` | Priority audit (runtime) |")

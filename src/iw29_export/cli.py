@@ -151,7 +151,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--tags",
         nargs="+",
         dest="sp_tags",
-        help="sp-attachments only: harvest these Fame+/equipment tags",
+        help="sp-attachments or ih06-report: harvest these tags instead of the list file",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_summary",
+        help="ih06-report: print the findings summaries as JSON for the inspection notes box",
     )
     return parser
 
@@ -626,11 +632,31 @@ def _command_ih06(config: Config, args: argparse.Namespace) -> int:
 
 
 def _command_ih06_report(config: Config, args: argparse.Namespace) -> int:
-    from . import ih06_report
+    import json
+
+    from . import ih06_findings, ih06_report
 
     list_path = args.list_path or ih06_report.DEFAULT_LIST
     out_path = _plan_output(config, args, ih06_report.DEFAULT_OUT)
-    rows = ih06_report.run(config, list_path, out_path)
+    tags = getattr(args, "sp_tags", None)
+    rows = ih06_report.run(config, list_path, out_path, tags=tags)
+    csv_path = out_path if out_path.suffix.lower() == ".csv" else out_path.with_suffix(".csv")
+    cache_root = ih06_findings.cache_root_for(csv_path)
+    cache = ih06_findings.read_cache(cache_root)
+    summaries = []
+    seen = set()
+    for row in rows:
+        key = row.tag.strip().strip("*").upper()
+        if key in seen or key not in cache:
+            continue
+        seen.add(key)
+        summaries.append(ih06_findings.FindingSummary(**cache[key]))
+    if not summaries:
+        summaries = ih06_report.summarize_report(rows)
+    if getattr(args, "json_summary", False):
+        payload = summaries[0].as_json() if len(summaries) == 1 else [item.as_json() for item in summaries]
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
     orders = sum(1 for row in rows if row.work_order)
     print(f"IH06 report: {orders}/{len(rows)} row(s) with a work order -> {out_path}")
     for row in rows:
@@ -639,6 +665,9 @@ def _command_ih06_report(config: Config, args: argparse.Namespace) -> int:
             f"  {row.tag},{row.plan},{row.call},{row.work_order},"
             f"{row.notification},{row.seconds}{detail}"
         )
+    print(f"Findings: {ih06_report.findings_csv_path(csv_path)}")
+    for item in summaries:
+        print(f"  {item.tag}: {item.summary}")
     return 0
 
 

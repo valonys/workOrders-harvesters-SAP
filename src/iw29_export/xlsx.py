@@ -70,6 +70,116 @@ def write(
     return destination
 
 
+def write_sheets(
+    sheets: Sequence[tuple],
+    destination: Path,
+    font_name: str = "Calibri",
+    font_size: int = 11,
+) -> Path:
+    """Write several worksheets. Each item is (name, headers, rows, widths)."""
+    if not sheets:
+        raise ValueError("write_sheets() needs at least one sheet.")
+    if len(sheets) == 1:
+        name, headers, rows, widths = sheets[0]
+        return write(
+            headers,
+            rows,
+            destination,
+            sheet_name=name,
+            column_widths=widths,
+            font_name=font_name,
+            font_size=font_size,
+        )
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    prepared = []
+    for index, (name, headers, rows, widths) in enumerate(sheets, start=1):
+        last_cell = f"{column_letter(max(len(headers), 1))}{len(rows) + 1}"
+        prepared.append(
+            (
+                index,
+                safe_sheet_name(name),
+                last_cell,
+                _sheet_xml(headers, rows, last_cell, widths),
+            )
+        )
+
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", _content_types(len(prepared)))
+        archive.writestr("_rels/.rels", _ROOT_RELS)
+        archive.writestr("xl/workbook.xml", _workbook_sheets_xml(prepared))
+        archive.writestr("xl/_rels/workbook.xml.rels", _workbook_sheet_rels(len(prepared)))
+        archive.writestr("xl/styles.xml", _styles_xml(font_name, font_size))
+        for index, _name, _last, sheet_xml in prepared:
+            archive.writestr(f"xl/worksheets/sheet{index}.xml", sheet_xml)
+    return destination
+
+
+def _content_types(sheet_count: int) -> str:
+    overrides = "".join(
+        "<Override PartName="
+        f'"/xl/worksheets/sheet{index}.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        for index in range(1, sheet_count + 1)
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        f"{overrides}"
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        "</Types>"
+    )
+
+
+def _workbook_sheets_xml(prepared: Sequence[tuple]) -> str:
+    sheets = []
+    names = []
+    for index, name, last_cell, _xml in prepared:
+        letters = "".join(char for char in last_cell if char.isalpha())
+        digits = "".join(char for char in last_cell if char.isdigit()) or "1"
+        quoted = name.replace("'", "''")
+        sheets.append(
+            f'<sheet name="{_escape(name)}" sheetId="{index}" r:id="rId{index}"/>'
+        )
+        filter_ref = f"'{quoted}'!$A$1:${letters}${digits}"
+        names.append(
+            f'<definedName name="_xlnm._FilterDatabase" localSheetId="{index - 1}" hidden="1">'
+            f"{_escape(filter_ref)}</definedName>"
+        )
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<bookViews><workbookView xWindow="0" yWindow="0" '
+        'windowWidth="24000" windowHeight="12000" activeTab="0"/></bookViews>'
+        f"<sheets>{''.join(sheets)}</sheets>"
+        f"<definedNames>{''.join(names)}</definedNames>"
+        "</workbook>"
+    )
+
+
+def _workbook_sheet_rels(sheet_count: int) -> str:
+    links = "".join(
+        f'<Relationship Id="rId{index}" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+        f'Target="worksheets/sheet{index}.xml"/>'
+        for index in range(1, sheet_count + 1)
+    )
+    styles_id = sheet_count + 1
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f"{links}"
+        f'<Relationship Id="rId{styles_id}" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '
+        'Target="styles.xml"/>'
+        "</Relationships>"
+    )
+
+
 def column_letter(index: int) -> str:
     """1 -> A, 27 -> AA."""
     if index < 1:

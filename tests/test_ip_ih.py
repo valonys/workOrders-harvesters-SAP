@@ -795,6 +795,8 @@ class Ih06ReportTests(unittest.TestCase):
             rows = run(config, listing, out)
             text = out.read_text(encoding="utf-8-sig")
             styles = zipfile.ZipFile(out.with_suffix(".xlsx")).read("xl/styles.xml").decode("utf-8")
+            findings = (folder / "ih06_tag_report_findings.csv").read_text(encoding="utf-8-sig")
+            workbook = zipfile.ZipFile(out.with_suffix(".xlsx")).read("xl/workbook.xml").decode("utf-8")
         self.assertEqual(rows[0].work_order, "63271454")
         self.assertEqual(rows[0].notification, "10000001")
         self.assertEqual(rows[1].work_order, "")
@@ -802,6 +804,10 @@ class Ih06ReportTests(unittest.TestCase):
         self.assertIn('name val="Tw Cen MT"', styles)
         self.assertTrue(text.startswith("Tag,Functional Location,Maintenance Plan,"))
         self.assertEqual(len(text.splitlines()), 3)
+        self.assertIn('name="Findings"', workbook)
+        self.assertIn("63271454", findings)
+        self.assertIn("visual inspection complete", findings)
+        self.assertIn("no maintenance plan", findings)
 
     def test_cli_mock_uses_the_report_tag_list(self):
         from iw29_export import cli
@@ -828,6 +834,60 @@ class Ih06ReportTests(unittest.TestCase):
             )
             self.assertEqual(code, 0)
             self.assertIn("63271454", out.read_text(encoding="utf-8-sig"))
+
+    def test_findings_cache_replaces_the_previous_tag_summary(self):
+        from iw29_export import ih06_findings
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            first = ih06_findings.FindingSummary(tag="TO-VF-2712", summary="first note")
+            second = ih06_findings.FindingSummary(tag="TO-VF-2712", summary="latest note")
+            other = ih06_findings.FindingSummary(tag="TO-VF-2710", summary="other tag")
+            ih06_findings.write_cache(root, [first, other])
+            ih06_findings.write_cache(root, [second])
+            cached = ih06_findings.read_cache(root)
+            folder = ih06_findings.reset_tag_cache(root, "TO-VF-2712")
+            (folder / "old.pdf").write_bytes(b"%PDF-old")
+            ih06_findings.reset_tag_cache(root, "TO-VF-2712")
+        self.assertEqual(cached["TO-VF-2712"]["summary"], "latest note")
+        self.assertEqual(cached["TO-VF-2710"]["summary"], "other tag")
+        self.assertEqual(len(cached), 2)
+        self.assertFalse((folder / "old.pdf").exists())
+
+    def test_cli_json_summary_is_the_notes_text(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        from iw29_export import cli
+
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            config = folder / "config.toml"
+            config.write_text("[sap]\nsystem = 'FR3'\n\n[runtime]\nmock = true\n", encoding="utf-8")
+            out = folder / "report.csv"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = cli.main(
+                    [
+                        "ih06-report",
+                        "-c",
+                        str(config),
+                        "--mock",
+                        "--tags",
+                        "TO-VF-2712",
+                        "--out",
+                        str(out),
+                        "--json",
+                        "-q",
+                    ]
+                )
+            payload = json.loads(buf.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["tag"], "TO-VF-2712")
+        self.assertEqual(payload["engine"], "deterministic")
+        self.assertIn("63271454", payload["summary"])
+        self.assertIn("visual inspection complete", payload["summary"])
 
 
 if __name__ == "__main__":
