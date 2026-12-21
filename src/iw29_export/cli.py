@@ -77,7 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="list_path",
         help=(
             "input list: iw22-cleanup / iw22-priority (.txt/.csv/.xlsx) or "
-            "ip10 / ip02 / ih06 (.txt, one id per line)"
+            "ip10 / ip02 / ih06 / ih06-report (.txt, one id per line)"
         ),
     )
     parser.add_argument(
@@ -194,6 +194,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "ip10-wo": _command_ip10_wo,
         "ip02": _command_ip02,
         "ih06": _command_ih06,
+        "ih06-report": _command_ih06_report,
         "correct-item-class": _command_correct_item_class,
         "sp-attachments": _command_sp_attachments,
         "archive": _command_archive,
@@ -621,6 +622,23 @@ def _command_ih06(config: Config, args: argparse.Namespace) -> int:
     for row in rows:
         detail = f" ({row.detail})" if row.detail else ""
         print(f"  {row.tag},{row.has_plan},{row.plans},{row.seconds}{detail}")
+    return 0
+
+
+def _command_ih06_report(config: Config, args: argparse.Namespace) -> int:
+    from . import ih06_report
+
+    list_path = args.list_path or ih06_report.DEFAULT_LIST
+    out_path = _plan_output(config, args, ih06_report.DEFAULT_OUT)
+    rows = ih06_report.run(config, list_path, out_path)
+    orders = sum(1 for row in rows if row.work_order)
+    print(f"IH06 report: {orders}/{len(rows)} row(s) with a work order -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.tag},{row.plan},{row.call},{row.work_order},"
+            f"{row.notification},{row.seconds}{detail}"
+        )
     return 0
 
 
