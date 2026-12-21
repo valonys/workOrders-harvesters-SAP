@@ -38,7 +38,9 @@ Write jobs that change SAP (`iw22-cleanup`, `iw22-priority`) always start with
    - `iw22-cleanup` (description `/ST/` → `/SA/`)
    - `iw22-priority` (`VIQMEL-QMCOD` = `0001`–`0004`)
 4. `iw38` then `iw38-kpi` — **IW39** order lists (folder/CLI still say IW38).
-5. `sp-attachments` — SharePoint Fame+ documents (no SAP GUI).
+5. **IP10 / IP02** — `ip10`, `ip10-middle`, `ip10-internal`, `ip10-called`, `ip10-wo`, `ip02`.
+6. `ih06` — functional-location inspection-plan check.
+7. `sp-attachments` — SharePoint Fame+ documents (no SAP GUI).
 
 ## Catalog
 
@@ -80,6 +82,23 @@ python -m iw29_export check
 | `iw38-kpi` | — | Work-order KPI workbook | Rebuilds Performance / Backlog KPI workbooks from the latest IW39 harvest. Does not open SAP. | IW38 harvest workbooks | KPI workbook under the IW38 folder |
 | `correct-item-class` | — | Work-order Item Class correction | Remaps Campaign work orders that were stored as Pressure Vessel (VII) in the FPSO lookup/fact CSVs. Re-applied after each IW39 harvest. | data/item_class/corrections.csv | FPSO_item_class_lookup.csv + FPSO_wo_fact.csv |
 
+## IP10 / IP02 maintenance plans
+
+| Command | SAP | Label | What it does | Reads | Writes |
+| --- | --- | --- | --- | --- | --- |
+| `ip10` | IP10 | Maintenance-plan next PlanDate | Opens each maintenance plan in IP10 and records the next PlanDate that is still on or after today and not Complete, plus the latest completion date and due packages. | data/ip10/maintenance_plans.txt | data/ip10_plan_dates.csv / .xlsx |
+| `ip10-middle` | IP10 | Maintenance-plan PlanDate this year | Same IP10 read as ip10, but keeps this year's PlanDate, including a date on or before today. | data/ip10/maintenance_plans.txt | data/ip10_middle_dates.csv / .xlsx |
+| `ip10-internal` | IP02 | Intrusive / internal item calls | Opens each plan in IP02 and harvests Schedule-call dates only for items whose description is Intrusive or Internal. Non Intrusive items are skipped. | data/ip10/maintenance_plans.txt | data/ip10_internal_plan_dates.csv + item log |
+| `ip10-called` | IP10 | Called 2027 schedules and work orders | For 2027 calls: reads the WPM work order on Called rows, releases Hold rows, then runs one IW38/IW39 batch to fill remaining orders. This command writes to SAP when it releases a call. | data/ip10/maintenance_plans.txt | data/ip10_called_orders.csv / .xlsx |
+| `ip10-wo` | IP10 | WPM work orders from Called rows | Opens IP10 Calls for every Called row and records the WPM work order. Releases 2027 Hold rows first. Does not open IW38. | data/ip10/wo_plans.txt | data/ip10_wo_orders.csv / .xlsx |
+| `ip02` | IP02 | All maintenance-item calls | Opens each plan in IP02 and harvests every item's upcoming calls, including Non Intrusive items. One plan may have one item or several. | data/ip10/maintenance_plans.txt | data/ip02_plan_dates.csv + item log |
+
+## IH06 functional locations
+
+| Command | SAP | Label | What it does | Reads | Writes |
+| --- | --- | --- | --- | --- | --- |
+| `ih06` | IH06 | Functional-location inspection-plan check | Opens IH06 for each tag, searches *tag*, and checks Environment > Maintenance item. A non-empty item list means the functional location has an inspection plan. | data/ih06/tags.txt | data/ih06_inspection_plans.csv / .xlsx |
+
 ## SharePoint
 
 | Command | SAP | Label | What it does | Reads | Writes |
@@ -104,7 +123,9 @@ python -m iw29_export check
 2. `run` — IW29 notification list.
 3. IW22 jobs as needed: attachments → merge → lookup; cleanup; priority.
 4. `iw38` then `iw38-kpi` — IW39 order lists and KPIs.
-5. `sp-attachments` — Fame+ documents from SharePoint.
+5. IP10 / IP02 — maintenance-plan PlanDates, item calls, called work orders.
+6. `ih06` — functional-location inspection-plan check.
+7. `sp-attachments` — Fame+ documents from SharePoint.
 
 IW22 write jobs (`iw22-cleanup`, `iw22-priority`):
 
@@ -119,8 +140,12 @@ python -m iw29_export iw22-priority --limit 3
 | Code | Note |
 | --- | --- |
 | IH01 | Functional location structure — not automated here |
-| IH06 | Display functional location — not automated here |
 | IH08 | Display functional locations (list) — not automated here |
+| IP01 | Create maintenance plan — not automated here |
+| IP03 | Display maintenance plan — this repo uses IP02 to change/read items |
+| IP16 | Display maintenance plans (list) — not automated here |
+| IP24 | Scheduling overview list — not automated here |
+| IP30 | Deadline monitoring — not automated here |
 | IW23 | Display notification — this repo uses IW22 to change, IW29 to list |
 | IW33 | Display order — this repo uses IW39 to list orders |
 | IW38 | Change order — the CLI name iw38 actually runs IW39 list harvest |
@@ -133,6 +158,9 @@ python -m iw29_export iw22-priority --limit 3
 | `data/iw22/cleanup_corrections.csv` | Optional explicit descriptions |
 | `data/iw22/priority_codes.csv` | IW22 QMCOD input (Notification + 000N) |
 | `data/item_class/corrections.csv` | Item Class remaps |
+| `data/ip10/maintenance_plans.txt` | IP10 / IP02 plan list |
+| `data/ip10/wo_plans.txt` | IP10 work-order harvest list |
+| `data/ih06/tags.txt` | IH06 functional-location tags |
 | `data/iw22_cleanup_results_*.csv` | Cleanup audit (runtime) |
 | `data/iw22_priority_results_*.csv` | Priority audit (runtime) |
 

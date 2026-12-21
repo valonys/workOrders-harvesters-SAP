@@ -82,6 +82,8 @@ def column_letter(index: int) -> str:
 
 
 def _workbook_xml(sheet_name: str, last_cell: str) -> str:
+    # A filter without this defined name makes Excel repair the file on open.
+    # Saving that repaired copy recalculates every open workbook.
     letters = "".join(char for char in last_cell if char.isalpha())
     digits = "".join(char for char in last_cell if char.isdigit()) or "1"
     quoted = safe_sheet_name(sheet_name).replace("'", "''")
@@ -140,6 +142,7 @@ def _sheet_xml(
         f'<dimension ref="A1:{last_cell}"/>',
         '<sheetViews><sheetView tabSelected="1" workbookViewId="0">'
         '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+        '<selection pane="bottomLeft" activeCell="A2" sqref="A2"/>'
         "</sheetView></sheetViews>",
         '<sheetFormatPr defaultRowHeight="15"/>',
     ]

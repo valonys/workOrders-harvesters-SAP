@@ -15,6 +15,12 @@ IW22_PRIORITY_LIST = DATA / "iw22" / "priority_codes.csv"
 IW22_PRIORITY_LIST_LEGACY = DATA / "iw22_priority_codes.csv"
 ITEM_CLASS_CORRECTIONS = DATA / "item_class" / "corrections.csv"
 ITEM_CLASS_CORRECTIONS_LEGACY = DATA / "item_class_corrections.csv"
+IP10_PLAN_LIST = DATA / "ip10" / "maintenance_plans.txt"
+IP10_PLAN_LIST_LEGACY = DATA / "ip10_maintenance_plans.txt"
+IP10_WO_LIST = DATA / "ip10" / "wo_plans.txt"
+IP10_WO_LIST_LEGACY = DATA / "ip10_wo_plans.txt"
+IH06_TAG_LIST = DATA / "ih06" / "tags.txt"
+IH06_TAG_LIST_LEGACY = DATA / "ih06_tags.txt"
 
 
 def first_existing(*candidates: Path) -> Path:

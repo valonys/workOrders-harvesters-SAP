@@ -20,6 +20,9 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("catalog", names)
         self.assertIn("iw22-priority", names)
         self.assertIn("iw38", names)
+        self.assertIn("ip10", names)
+        self.assertIn("ip02", names)
+        self.assertIn("ih06", names)
         for item in catalog.HARVESTERS:
             self.assertTrue(item.label)
             self.assertTrue(item.does)
@@ -30,9 +33,12 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(item.sap, "IW39")
         self.assertIn("IW39", item.does)
 
-    def test_ih_transactions_are_listed_as_not_automated(self):
+    def test_unimplemented_families_are_listed(self):
         codes = {code for code, _note in catalog.NOT_IN_THIS_REPO}
-        self.assertTrue({"IH01", "IH06", "IH08"} <= codes)
+        self.assertTrue({"IH01", "IH08", "IP03", "IP16", "IP24"} <= codes)
+        self.assertNotIn("IH06", codes)
+        self.assertEqual(catalog.by_command("ih06").sap, "IH06")
+        self.assertEqual(catalog.by_command("ip10").sap, "IP10")
 
     def test_cli_catalog_needs_no_config(self):
         buf = io.StringIO()
@@ -43,6 +49,8 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("iw22-priority", text)
         self.assertIn("IW39", text)
         self.assertIn("IH01", text)
+        self.assertIn("ip10", text)
+        self.assertIn("ih06", text)
 
     def test_workflow_md_contains_catalog_markers(self):
         text = (PROJECT_ROOT / "WORKFLOW.md").read_text(encoding="utf-8")
@@ -50,6 +58,8 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("`iw22-cleanup`", text)
         self.assertIn("`iw22-priority`", text)
         self.assertIn("IW39", text)
+        self.assertIn("`ip10`", text)
+        self.assertIn("`ih06`", text)
 
 
 class DataPathTests(unittest.TestCase):

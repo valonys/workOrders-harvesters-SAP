@@ -103,6 +103,9 @@ Full labelled list: [WORKFLOW.md](WORKFLOW.md) or `python -m iw29_export catalog
 | `iw22-priority` | IW22 | Set `VIQMEL-QMCOD` from `data/iw22/priority_codes.csv` |
 | `iw38` | IW39 | Harvest order lists (CLI/folder name stays IW38) |
 | `iw38-kpi` | — | Rebuild Performance/Backlog KPIs from the latest harvest |
+| `ip10` | IP10 | Next PlanDate for each maintenance plan in `data/ip10/maintenance_plans.txt` |
+| `ip02` | IP02 | Upcoming calls for every maintenance item on those plans |
+| `ih06` | IH06 | Check whether each tag in `data/ih06/tags.txt` has an inspection plan |
 | `archive` | — | Housekeeping only; add `--dry-run` to see what would move |
 | `gui` | IW29 / IW39 | Open the desktop app |
 | `store-password` / `forget-password` | — | Manage the SAP password in Windows Credential Manager |

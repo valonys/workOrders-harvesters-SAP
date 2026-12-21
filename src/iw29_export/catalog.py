@@ -155,6 +155,94 @@ HARVESTERS: Tuple[Harvester, ...] = (
         sap_gui=False,
     ),
     Harvester(
+        command="ip10",
+        sap="IP10",
+        label="Maintenance-plan next PlanDate",
+        does=(
+            "Opens each maintenance plan in IP10 and records the next PlanDate "
+            "that is still on or after today and not Complete, plus the latest "
+            "completion date and due packages."
+        ),
+        reads="data/ip10/maintenance_plans.txt",
+        writes="data/ip10_plan_dates.csv / .xlsx",
+        group="IP10 / IP02 maintenance plans",
+    ),
+    Harvester(
+        command="ip10-middle",
+        sap="IP10",
+        label="Maintenance-plan PlanDate this year",
+        does=(
+            "Same IP10 read as ip10, but keeps this year's PlanDate, including "
+            "a date on or before today."
+        ),
+        reads="data/ip10/maintenance_plans.txt",
+        writes="data/ip10_middle_dates.csv / .xlsx",
+        group="IP10 / IP02 maintenance plans",
+    ),
+    Harvester(
+        command="ip10-internal",
+        sap="IP02",
+        label="Intrusive / internal item calls",
+        does=(
+            "Opens each plan in IP02 and harvests Schedule-call dates only for "
+            "items whose description is Intrusive or Internal. Non Intrusive "
+            "items are skipped."
+        ),
+        reads="data/ip10/maintenance_plans.txt",
+        writes="data/ip10_internal_plan_dates.csv + item log",
+        group="IP10 / IP02 maintenance plans",
+    ),
+    Harvester(
+        command="ip10-called",
+        sap="IP10",
+        label="Called 2027 schedules and work orders",
+        does=(
+            "For 2027 calls: reads the WPM work order on Called rows, releases "
+            "Hold rows, then runs one IW38/IW39 batch to fill remaining orders. "
+            "This command writes to SAP when it releases a call."
+        ),
+        reads="data/ip10/maintenance_plans.txt",
+        writes="data/ip10_called_orders.csv / .xlsx",
+        group="IP10 / IP02 maintenance plans",
+    ),
+    Harvester(
+        command="ip10-wo",
+        sap="IP10",
+        label="WPM work orders from Called rows",
+        does=(
+            "Opens IP10 Calls for every Called row and records the WPM work "
+            "order. Releases 2027 Hold rows first. Does not open IW38."
+        ),
+        reads="data/ip10/wo_plans.txt",
+        writes="data/ip10_wo_orders.csv / .xlsx",
+        group="IP10 / IP02 maintenance plans",
+    ),
+    Harvester(
+        command="ip02",
+        sap="IP02",
+        label="All maintenance-item calls",
+        does=(
+            "Opens each plan in IP02 and harvests every item's upcoming calls, "
+            "including Non Intrusive items. One plan may have one item or several."
+        ),
+        reads="data/ip10/maintenance_plans.txt",
+        writes="data/ip02_plan_dates.csv + item log",
+        group="IP10 / IP02 maintenance plans",
+    ),
+    Harvester(
+        command="ih06",
+        sap="IH06",
+        label="Functional-location inspection-plan check",
+        does=(
+            "Opens IH06 for each tag, searches *tag*, and checks Environment > "
+            "Maintenance item. A non-empty item list means the functional "
+            "location has an inspection plan."
+        ),
+        reads="data/ih06/tags.txt",
+        writes="data/ih06_inspection_plans.csv / .xlsx",
+        group="IH06 functional locations",
+    ),
+    Harvester(
         command="sp-attachments",
         sap="—",
         label="SharePoint Fame+ tag harvest",
@@ -242,8 +330,12 @@ HARVESTERS: Tuple[Harvester, ...] = (
 
 NOT_IN_THIS_REPO: Tuple[Tuple[str, str], ...] = (
     ("IH01", "Functional location structure — not automated here"),
-    ("IH06", "Display functional location — not automated here"),
     ("IH08", "Display functional locations (list) — not automated here"),
+    ("IP01", "Create maintenance plan — not automated here"),
+    ("IP03", "Display maintenance plan — this repo uses IP02 to change/read items"),
+    ("IP16", "Display maintenance plans (list) — not automated here"),
+    ("IP24", "Scheduling overview list — not automated here"),
+    ("IP30", "Deadline monitoring — not automated here"),
     ("IW23", "Display notification — this repo uses IW22 to change, IW29 to list"),
     ("IW33", "Display order — this repo uses IW39 to list orders"),
     ("IW38", "Change order — the CLI name iw38 actually runs IW39 list harvest"),
@@ -323,7 +415,9 @@ def format_catalog(*, markdown: bool = False) -> str:
         lines.append("2. `run` — IW29 notification list.")
         lines.append("3. IW22 jobs as needed: attachments → merge → lookup; cleanup; priority.")
         lines.append("4. `iw38` then `iw38-kpi` — IW39 order lists and KPIs.")
-        lines.append("5. `sp-attachments` — Fame+ documents from SharePoint.")
+        lines.append("5. IP10 / IP02 — maintenance-plan PlanDates, item calls, called work orders.")
+        lines.append("6. `ih06` — functional-location inspection-plan check.")
+        lines.append("7. `sp-attachments` — Fame+ documents from SharePoint.")
         lines.append("")
         lines.append("IW22 write jobs (`iw22-cleanup`, `iw22-priority`):")
         lines.append("")
@@ -348,6 +442,9 @@ def format_catalog(*, markdown: bool = False) -> str:
         lines.append("| `data/iw22/cleanup_corrections.csv` | Optional explicit descriptions |")
         lines.append("| `data/iw22/priority_codes.csv` | IW22 QMCOD input (Notification + 000N) |")
         lines.append("| `data/item_class/corrections.csv` | Item Class remaps |")
+        lines.append("| `data/ip10/maintenance_plans.txt` | IP10 / IP02 plan list |")
+        lines.append("| `data/ip10/wo_plans.txt` | IP10 work-order harvest list |")
+        lines.append("| `data/ih06/tags.txt` | IH06 functional-location tags |")
         lines.append("| `data/iw22_cleanup_results_*.csv` | Cleanup audit (runtime) |")
         lines.append("| `data/iw22_priority_results_*.csv` | Priority audit (runtime) |")
         lines.append("")
@@ -390,6 +487,9 @@ def cli_epilog() -> str:
     blocks.append("  python -m iw29_export iw22-priority --limit 3")
     blocks.append("  python -m iw29_export iw38")
     blocks.append("  python -m iw29_export iw38-kpi")
+    blocks.append("  python -m iw29_export ip10")
+    blocks.append("  python -m iw29_export ip02")
+    blocks.append("  python -m iw29_export ih06")
     return "\n".join(blocks)
 
 

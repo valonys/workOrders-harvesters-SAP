@@ -76,8 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         dest="list_path",
         help=(
-            "iw22-cleanup / iw22-priority: input file (.txt/.csv/.tsv/.xlsx). "
-            "Defaults: data/iw22/cleanup_notifications.txt and data/iw22/priority_codes.csv"
+            "input list: iw22-cleanup / iw22-priority (.txt/.csv/.xlsx) or "
+            "ip10 / ip02 / ih06 (.txt, one id per line)"
         ),
     )
     parser.add_argument(
@@ -187,6 +187,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "iw22-priority": _command_iw22_priority,
         "iw38": _command_iw38,
         "iw38-kpi": _command_iw38_kpi,
+        "ip10": _command_ip10,
+        "ip10-middle": _command_ip10_middle,
+        "ip10-internal": _command_ip10_internal,
+        "ip10-called": _command_ip10_called,
+        "ip10-wo": _command_ip10_wo,
+        "ip02": _command_ip02,
+        "ih06": _command_ih06,
         "correct-item-class": _command_correct_item_class,
         "sp-attachments": _command_sp_attachments,
         "archive": _command_archive,
@@ -488,6 +495,133 @@ def _command_iw38(config: Config, args: argparse.Namespace) -> int:
         detail = f" ({item.detail})" if item.detail else ""
         print(f"  [{item.status}] {item.variant}{where}{detail}")
     return 1 if result.failed and result.saved == 0 else 0
+
+
+def _plan_output(config: Config, args: argparse.Namespace, default: Path) -> Path:
+    """CSV path for an ip10/ip02/ih06 command. --out still names the file itself."""
+    chosen = getattr(args, "out", None)
+    if chosen:
+        return Path(chosen)
+    return config.plan_report_path(default)
+
+
+def _plan_log(config: Config, args: argparse.Namespace, out_path: Path, default: Path) -> Path:
+    """Item log sits beside the csv once that csv leaves the project data folder."""
+    if getattr(args, "out", None) or config.plan_reports.folder is not None:
+        return out_path.with_name(default.name)
+    return default
+
+
+def _command_ip10(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10
+
+    list_path = args.list_path or ip10.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip10.DEFAULT_OUT)
+    rows = ip10.run(config, list_path, out_path)
+    filled = sum(1 for row in rows if row.plan_date)
+    print(f"IP10: {filled}/{len(rows)} plan(s) with a next PlanDate -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.completion_date},{row.due_packages},"
+            f"{row.plan_date},{row.check},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ip10_middle(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10
+
+    list_path = args.list_path or ip10.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip10.DEFAULT_MIDDLE_OUT)
+    rows = ip10.run(config, list_path, out_path, choose=ip10.middle_plan_call)
+    filled = sum(1 for row in rows if row.plan_date)
+    print(f"IP10 middle: {filled}/{len(rows)} plan(s) with a PlanDate this year -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.completion_date},{row.due_packages},"
+            f"{row.plan_date},{row.check},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ip10_internal(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10_internal
+
+    list_path = args.list_path or ip10_internal.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip10_internal.DEFAULT_OUT)
+    log_path = _plan_log(config, args, out_path, ip10_internal.DEFAULT_LOG)
+    rows = ip10_internal.run(config, list_path, out_path, log_path=log_path)
+    print(
+        f"IP10 internal: {len(rows)} upcoming call(s) -> {out_path}; items -> {log_path}"
+    )
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.completion_date},{row.due_packages},"
+            f"{row.plan_date},{row.check},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ip10_called(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10_called
+
+    list_path = args.list_path or ip10_called.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip10_called.DEFAULT_OUT)
+    rows = ip10_called.run(config, list_path, out_path)
+    print(f"IP10 called: {len(rows)} row(s) -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.plan_date},{row.packages},{row.order},{row.action},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ip10_wo(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10_wo
+
+    list_path = args.list_path or ip10_wo.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip10_wo.DEFAULT_OUT)
+    rows = ip10_wo.run(config, list_path, out_path)
+    print(f"IP10 WO: {len(rows)} row(s) -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(f"  {row.plan},{row.plan_date},{row.packages},{row.order},{row.seconds}{detail}")
+    return 0
+
+
+def _command_ip02(config: Config, args: argparse.Namespace) -> int:
+    from . import ip02
+
+    list_path = args.list_path or ip02.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip02.DEFAULT_OUT)
+    log_path = _plan_log(config, args, out_path, ip02.DEFAULT_LOG)
+    rows = ip02.run(config, list_path, out_path, log_path=log_path)
+    print(f"IP02: {len(rows)} row(s) -> {out_path}; items -> {log_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.item},{row.completion_date},{row.due_packages},"
+            f"{row.plan_date},{row.check},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ih06(config: Config, args: argparse.Namespace) -> int:
+    from . import ih06
+
+    list_path = args.list_path or ih06.DEFAULT_LIST
+    out_path = _plan_output(config, args, ih06.DEFAULT_OUT)
+    rows = ih06.run(config, list_path, out_path)
+    found = sum(1 for row in rows if row.has_plan == "Yes")
+    print(f"IH06: {found}/{len(rows)} tag(s) with an inspection plan -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(f"  {row.tag},{row.has_plan},{row.plans},{row.seconds}{detail}")
+    return 0
 
 
 def _command_iw38_kpi(config: Config, args: argparse.Namespace) -> int:
