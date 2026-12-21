@@ -41,6 +41,7 @@ core path.
 | IW22 attachments | `iw22_attachments.py`, `notif_list.py`, `pdf_merge.py` | `iw22-attachments`, `iw22-merge-pdfs` | `pypdf` (merge) |
 | IW22 PDF lookup / Scenario | `iw22_lookup.py`, `iw22_scenario.py` | `iw22-lookup` | `pypdf` (text) |
 | IW22 description cleanup | `iw22_cleanup.py` | `iw22-cleanup` | none |
+| IW22 coding priority | `iw22_priority.py` | `iw22-priority` | none |
 | IW38 / IW39 harvest | `iw38.py` | `iw38` | none |
 | IW38 KPI / FPSO dataset | `iw38_kpi.py` | `iw38-kpi` | none |
 | Item class corrections | `item_class_fix.py` | `correct-item-class` | none |

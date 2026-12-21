@@ -88,6 +88,7 @@ does not match, the log names the element so you can correct it.
 | `run` (default) | Export the report |
 | `check` | Verify SAP, folders, credentials and selection without running anything |
 | `iw22-cleanup` | Swap `/ST/` to `/SA/` (leaving `/SA/` as-is) in IW22 descriptions from `data/iw22_cleanup_notifications.txt`, or upload explicit descriptions from CSV/XLSX |
+| `iw22-priority` | Set IW22 coding priority `VIQMEL-QMCOD` (e.g. `0001`) from `data/iw22_priority_codes.csv` (Notification + code) |
 | `archive` | Housekeeping only; add `--dry-run` to see what would move |
 | `gui` | Open the desktop app |
 | `store-password` / `forget-password` | Manage the SAP password in Windows Credential Manager |

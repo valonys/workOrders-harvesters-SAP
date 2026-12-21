@@ -1,0 +1,15 @@
+# IW22 cleanup notification list. One notification number per line.
+# Blank lines and lines starting with # are ignored.
+#
+# Paste the notifications below this header, save the file, then run:
+#   python -m iw29_export iw22-cleanup --dry-run
+#   python -m iw29_export iw22-cleanup
+#
+# For each notification, IW22 reads its current description (VIQMEL-QMTXT) and
+# swaps the /ST/ token to /SA/ (e.g. A/ST/COA3/... -> A/SA/COA3/...).
+# If the description is already /SA/, it is left as it is without saving.
+# Results (including Previous Description for rollback) are saved to a
+# timestamped CSV + Tw Cen MT 10 .xlsx file in data/ (or [plan_reports].folder).
+#
+# Example (uncomment or replace with your notifications):
+# 13097355

@@ -1,0 +1,8 @@
+# IW22 massive notification description cleanup corrections.
+# Columns: Notification, New Description (max 40 characters for SAP VIQMEL-QMTXT).
+# Optional column "Expected Description" (or "Description" alongside "New Description")
+# can be paired with --check-current to skip rows whose live SAP text has changed.
+#
+# Example:
+# 13097355,A/SA/COA3/DCK2/GI23-XXX/DECK PLATE
+Notification,New Description
