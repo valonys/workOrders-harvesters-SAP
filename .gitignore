@@ -20,3 +20,6 @@ exports/
 
 .vscode/
 .idea/
+
+data/ih06/findings_cache/
+data/ih06_tag_report_findings.csv

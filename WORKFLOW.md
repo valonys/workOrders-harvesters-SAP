@@ -100,7 +100,7 @@ python -m iw29_export check
 | Command | SAP | Label | What it does | Reads | Writes |
 | --- | --- | --- | --- | --- | --- |
 | `ih06` | IH06 | Functional-location inspection-plan check | Opens IH06 for each tag, searches *tag*, and checks Environment > Maintenance item. A non-empty item list means the functional location has an inspection plan. | data/ih06/tags.txt | data/ih06_inspection_plans.csv / .xlsx |
-| `ih06-report` | IH06 / IP02 / IW33 | Tag to plan, order, and notification report | For each tag, searches IH06 as *tag*, opens the functional location and its maintenance items, reads every schedule call on IP02, and records the Calls work order, notification, and attachment names. Reopens the order in IW33 when the call screen did not show the notification. | data/ih06/report_tags.txt | data/ih06_tag_report.csv / .xlsx |
+| `ih06-report` | IH06 / IP02 / IW33 | Tag to plan, order, and notification report | For each tag, searches IH06 as *tag*, opens the functional location and its maintenance items, reads every schedule call on IP02, and records the Calls work order, notification, and attachment names. Reopens the order in IW33 when the call screen did not show the notification. Summarizes the descriptions and report text it found into one findings note per tag. The note uses fixed rules now; a later language model can fill the same summary. Each harvest replaces that tag's cached reports and does not keep older copies. | data/ih06/report_tags.txt | data/ih06_tag_report.csv / .xlsx (Findings sheet) |
 
 ## SharePoint
 
@@ -165,6 +165,7 @@ python -m iw29_export iw22-priority --limit 3
 | `data/ip10/wo_plans.txt` | IP10 work-order harvest list |
 | `data/ih06/tags.txt` | IH06 functional-location tags |
 | `data/ih06/report_tags.txt` | IH06 tags for the order and notification report |
+| `data/ih06/findings_cache/` | Latest report files and one findings summary per tag |
 | `data/iw22_cleanup_results_*.csv` | Cleanup audit (runtime) |
 | `data/iw22_priority_results_*.csv` | Priority audit (runtime) |
 
