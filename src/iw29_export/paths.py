@@ -21,6 +21,7 @@ IP10_WO_LIST = DATA / "ip10" / "wo_plans.txt"
 IP10_WO_LIST_LEGACY = DATA / "ip10_wo_plans.txt"
 IH06_TAG_LIST = DATA / "ih06" / "tags.txt"
 IH06_TAG_LIST_LEGACY = DATA / "ih06_tags.txt"
+IH06_REPORT_TAG_LIST = DATA / "ih06" / "report_tags.txt"
 
 
 def first_existing(*candidates: Path) -> Path:

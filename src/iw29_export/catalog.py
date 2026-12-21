@@ -243,6 +243,21 @@ HARVESTERS: Tuple[Harvester, ...] = (
         group="IH06 functional locations",
     ),
     Harvester(
+        command="ih06-report",
+        sap="IH06 / IP02 / IW33",
+        label="Tag to plan, order, and notification report",
+        does=(
+            "For each tag, searches IH06 as *tag*, opens the functional "
+            "location and its maintenance items, reads every schedule call "
+            "on IP02, and records the Calls work order, notification, and "
+            "attachment names. Reopens the order in IW33 when the call "
+            "screen did not show the notification."
+        ),
+        reads="data/ih06/report_tags.txt",
+        writes="data/ih06_tag_report.csv / .xlsx",
+        group="IH06 functional locations",
+    ),
+    Harvester(
         command="sp-attachments",
         sap="—",
         label="SharePoint Fame+ tag harvest",
@@ -337,7 +352,7 @@ NOT_IN_THIS_REPO: Tuple[Tuple[str, str], ...] = (
     ("IP24", "Scheduling overview list — not automated here"),
     ("IP30", "Deadline monitoring — not automated here"),
     ("IW23", "Display notification — this repo uses IW22 to change, IW29 to list"),
-    ("IW33", "Display order — this repo uses IW39 to list orders"),
+    ("IW33", "Display order — ih06-report reopens a called order; iw38 lists orders in IW39"),
     ("IW38", "Change order — the CLI name iw38 actually runs IW39 list harvest"),
 )
 
@@ -416,7 +431,10 @@ def format_catalog(*, markdown: bool = False) -> str:
         lines.append("3. IW22 jobs as needed: attachments → merge → lookup; cleanup; priority.")
         lines.append("4. `iw38` then `iw38-kpi` — IW39 order lists and KPIs.")
         lines.append("5. IP10 / IP02 — maintenance-plan PlanDates, item calls, called work orders.")
-        lines.append("6. `ih06` — functional-location inspection-plan check.")
+        lines.append(
+            "6. `ih06` — functional-location inspection-plan check. "
+            "`ih06-report` — tag to plan, order, and notification report."
+        )
         lines.append("7. `sp-attachments` — Fame+ documents from SharePoint.")
         lines.append("")
         lines.append("IW22 write jobs (`iw22-cleanup`, `iw22-priority`):")
@@ -445,6 +463,9 @@ def format_catalog(*, markdown: bool = False) -> str:
         lines.append("| `data/ip10/maintenance_plans.txt` | IP10 / IP02 plan list |")
         lines.append("| `data/ip10/wo_plans.txt` | IP10 work-order harvest list |")
         lines.append("| `data/ih06/tags.txt` | IH06 functional-location tags |")
+        lines.append(
+            "| `data/ih06/report_tags.txt` | IH06 tags for the order and notification report |"
+        )
         lines.append("| `data/iw22_cleanup_results_*.csv` | Cleanup audit (runtime) |")
         lines.append("| `data/iw22_priority_results_*.csv` | Priority audit (runtime) |")
         lines.append("")
@@ -490,6 +511,7 @@ def cli_epilog() -> str:
     blocks.append("  python -m iw29_export ip10")
     blocks.append("  python -m iw29_export ip02")
     blocks.append("  python -m iw29_export ih06")
+    blocks.append("  python -m iw29_export ih06-report")
     return "\n".join(blocks)
 
 

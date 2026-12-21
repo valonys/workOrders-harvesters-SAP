@@ -1,0 +1,8 @@
+# One functional-location tag per line.
+# ih06-report searches each tag in IH06 as *tag* unless the line already
+# contains * or ?. For each tag it opens the maintenance plans, schedule
+# calls, work orders, notifications, and attachment names.
+# Blank lines and # comments are ignored.
+#
+# Add tags below, one per line. Example from the recorded path:
+TO-VF-2712

@@ -773,5 +773,62 @@ class Ih06Tests(unittest.TestCase):
         self.assertEqual(len(text.splitlines()), 3)
 
 
+class Ih06ReportTests(unittest.TestCase):
+    def test_report_tag_file_lists_the_recorded_tag(self):
+        from iw29_export.ih06 import load_tags
+        from iw29_export.ih06_report import DEFAULT_LIST
+        from iw29_export.paths import IH06_REPORT_TAG_LIST
+
+        self.assertEqual(DEFAULT_LIST, IH06_REPORT_TAG_LIST)
+        self.assertTrue(IH06_REPORT_TAG_LIST.is_file())
+        self.assertIn("TO-VF-2712", load_tags(IH06_REPORT_TAG_LIST))
+
+    def test_mock_writes_order_and_blank_plan_rows(self):
+        from iw29_export.ih06_report import run
+
+        config = load_config_from_text("[runtime]\nmock = true\n")
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            listing = folder / "report_tags.txt"
+            listing.write_text("TO-VF-2712\nTO-VF-2710\n", encoding="utf-8")
+            out = folder / "ih06_tag_report.csv"
+            rows = run(config, listing, out)
+            text = out.read_text(encoding="utf-8-sig")
+            styles = zipfile.ZipFile(out.with_suffix(".xlsx")).read("xl/styles.xml").decode("utf-8")
+        self.assertEqual(rows[0].work_order, "63271454")
+        self.assertEqual(rows[0].notification, "10000001")
+        self.assertEqual(rows[1].work_order, "")
+        self.assertIn("no maintenance plan", rows[1].detail)
+        self.assertIn('name val="Tw Cen MT"', styles)
+        self.assertTrue(text.startswith("Tag,Functional Location,Maintenance Plan,"))
+        self.assertEqual(len(text.splitlines()), 3)
+
+    def test_cli_mock_uses_the_report_tag_list(self):
+        from iw29_export import cli
+
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            config = folder / "config.toml"
+            config.write_text("[sap]\nsystem = 'FR3'\n\n[runtime]\nmock = true\n", encoding="utf-8")
+            listing = folder / "report_tags.txt"
+            listing.write_text("TO-VF-2712\n", encoding="utf-8")
+            out = folder / "report.csv"
+            code = cli.main(
+                [
+                    "ih06-report",
+                    "-c",
+                    str(config),
+                    "--mock",
+                    "--list",
+                    str(listing),
+                    "--out",
+                    str(out),
+                    "-q",
+                ]
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("63271454", out.read_text(encoding="utf-8-sig"))
+
+
 if __name__ == "__main__":
     unittest.main()

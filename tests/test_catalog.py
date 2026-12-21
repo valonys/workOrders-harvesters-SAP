@@ -23,6 +23,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("ip10", names)
         self.assertIn("ip02", names)
         self.assertIn("ih06", names)
+        self.assertIn("ih06-report", names)
         for item in catalog.HARVESTERS:
             self.assertTrue(item.label)
             self.assertTrue(item.does)
@@ -60,6 +61,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("IW39", text)
         self.assertIn("`ip10`", text)
         self.assertIn("`ih06`", text)
+        self.assertIn("`ih06-report`", text)
 
 
 class DataPathTests(unittest.TestCase):
