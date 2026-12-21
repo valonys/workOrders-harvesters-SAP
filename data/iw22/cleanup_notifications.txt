@@ -3,6 +3,7 @@
 #
 # Paste the notifications below this header, save the file, then run:
 #   python -m iw29_export iw22-cleanup --dry-run
+# Default list: data/iw22/cleanup_notifications.txt
 #   python -m iw29_export iw22-cleanup
 #
 # For each notification, IW22 reads its current description (VIQMEL-QMTXT) and

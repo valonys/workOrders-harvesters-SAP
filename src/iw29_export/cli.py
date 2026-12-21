@@ -8,82 +8,25 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from . import __version__, archive, credentials, doctor, logging_setup, pipeline
+from . import __version__, archive, catalog, credentials, doctor, logging_setup, pipeline
 from .config import Config
 from .errors import ConfigError, EmptyResultError, Iw29Error
 from .logging_setup import get_logger
 
 log = get_logger("cli")
 
-
-COMMANDS = (
-    "run",
-    "check",
-    "inspect",
-    "sync-master",
-    "iw22-attachments",
-    "iw22-merge-pdfs",
-    "iw22-lookup",
-    "iw22-cleanup",
-    "iw22-priority",
-    "iw38",
-    "iw38-kpi",
-    "correct-item-class",
-    "sp-attachments",
-    "archive",
-    "gui",
-    "store-password",
-    "forget-password",
-)
-
-_EPILOG = """\
-commands:
-  run                 export the report (default when no command is given)
-  check               verify SAP, folders and credentials without running anything
-  inspect             open the transaction and dump the real screen element ids
-  sync-master         copy the latest harvest A2:N into the master Open_NINC sheet
-  iw22-attachments    open each notification in IW22 and harvest its GOS attachment
-  iw22-merge-pdfs     merge notif(1).pdf + (2).pdf + … into notif.pdf per batch folder
-  iw22-lookup         rebuild per-FPSO Excel lists with Scenario summaries
-  iw22-cleanup        batch-update IW22 notification descriptions (VIQMEL-QMTXT)
-  iw22-priority       batch-set IW22 coding priority codes (VIQMEL-QMCOD, e.g. 0001)
-  iw38                harvest IW39 order lists for the configured PG2026 variants
-  iw38-kpi            rebuild Performance/Backlog KPI workbook from the latest harvest
-  correct-item-class  remap Campaign WOs that were stored as Pressure Vessel (VII)
-  sp-attachments      search SharePoint for Fame+ tags and harvest/merge documents
-  archive             only file away old reports
-  gui                 open the desktop app
-  store-password      save the SAP password in Windows Credential Manager
-  forget-password     remove the stored SAP password
-
-examples:
-  iw29-export --mock                     try the whole flow with generated data
-  iw29-export check                      pre-flight the setup
-  iw29-export run --days 7               last 7 days into the synced folder
-  iw29-export sync-master                refresh Open_NINC from the latest harvest
-  iw29-export iw22-attachments           harvest attachments for the configured list
-  iw29-export iw22-merge-pdfs --batch GIR
-  iw29-export iw22-lookup                rebuild GIR/DAL/PAZ/CLV lookup + Scenario
-  iw29-export iw22-cleanup --dry-run     preview IW22 description updates without saving
-  iw29-export iw22-cleanup --list corrections.csv
-  iw29-export iw22-priority --dry-run    preview VIQMEL-QMCOD updates from the priority list
-  iw29-export iw22-priority --list data/iw22_priority_codes.csv
-  iw29-export iw38                       download configured IW38/IW39 variants
-  iw29-export iw38 --variants CLV-PG2026 CLV-only harvest + KPI dataset refresh
-  iw29-export iw38                       harvest GIR+DAL+PAZ+CLV + FPSO_wo_fact.csv
-  iw29-export iw38-kpi                   rebuild CLV Performance/Backlog smoke KPIs
-  iw29-export iw38-kpi --variants GIR-PG2026 DAL-PG2026 PAZ-PG2026 CLV-PG2026
-  iw29-export correct-item-class --dry-run
-  iw29-export correct-item-class --orders 73232811 73234290
-  iw29-export sp-attachments --tags EC511B EC830 DA973
-  iw29-export archive --dry-run          show what housekeeping would do
-"""
+COMMANDS = catalog.command_names()
+_EPILOG = catalog.cli_epilog()
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="iw29-export",
-        description="Export a SAP IW29 notification list into a SharePoint-synced folder.",
+        description=(
+            "SAP GUI harvester suite: IW29 notification lists, IW22 notification "
+            "jobs, IW39 order lists (CLI name iw38), and related ops commands. "
+            "Run `catalog` for the labelled map."
+        ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -132,7 +75,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--list",
         type=Path,
         dest="list_path",
-        help="iw22-cleanup / iw22-priority: input file (.txt/.csv/.tsv/.xlsx)",
+        help=(
+            "input list: iw22-cleanup / iw22-priority (.txt/.csv/.xlsx) or "
+            "ip10 / ip02 / ih06 (.txt, one id per line)"
+        ),
     )
     parser.add_argument(
         "--from-token",
@@ -215,6 +161,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     command = args.command or "run"
 
+    if command == "catalog":
+        print(catalog.format_catalog(), end="")
+        return 0
+
     try:
         config = _load_config(args)
     except Iw29Error as exc:
@@ -237,12 +187,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "iw22-priority": _command_iw22_priority,
         "iw38": _command_iw38,
         "iw38-kpi": _command_iw38_kpi,
+        "ip10": _command_ip10,
+        "ip10-middle": _command_ip10_middle,
+        "ip10-internal": _command_ip10_internal,
+        "ip10-called": _command_ip10_called,
+        "ip10-wo": _command_ip10_wo,
+        "ip02": _command_ip02,
+        "ih06": _command_ih06,
         "correct-item-class": _command_correct_item_class,
         "sp-attachments": _command_sp_attachments,
         "archive": _command_archive,
         "gui": _command_gui,
         "store-password": _command_store_password,
         "forget-password": _command_forget_password,
+        "catalog": _command_catalog,
     }
 
     try:
@@ -539,6 +497,133 @@ def _command_iw38(config: Config, args: argparse.Namespace) -> int:
     return 1 if result.failed and result.saved == 0 else 0
 
 
+def _plan_output(config: Config, args: argparse.Namespace, default: Path) -> Path:
+    """CSV path for an ip10/ip02/ih06 command. --out still names the file itself."""
+    chosen = getattr(args, "out", None)
+    if chosen:
+        return Path(chosen)
+    return config.plan_report_path(default)
+
+
+def _plan_log(config: Config, args: argparse.Namespace, out_path: Path, default: Path) -> Path:
+    """Item log sits beside the csv once that csv leaves the project data folder."""
+    if getattr(args, "out", None) or config.plan_reports.folder is not None:
+        return out_path.with_name(default.name)
+    return default
+
+
+def _command_ip10(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10
+
+    list_path = args.list_path or ip10.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip10.DEFAULT_OUT)
+    rows = ip10.run(config, list_path, out_path)
+    filled = sum(1 for row in rows if row.plan_date)
+    print(f"IP10: {filled}/{len(rows)} plan(s) with a next PlanDate -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.completion_date},{row.due_packages},"
+            f"{row.plan_date},{row.check},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ip10_middle(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10
+
+    list_path = args.list_path or ip10.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip10.DEFAULT_MIDDLE_OUT)
+    rows = ip10.run(config, list_path, out_path, choose=ip10.middle_plan_call)
+    filled = sum(1 for row in rows if row.plan_date)
+    print(f"IP10 middle: {filled}/{len(rows)} plan(s) with a PlanDate this year -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.completion_date},{row.due_packages},"
+            f"{row.plan_date},{row.check},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ip10_internal(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10_internal
+
+    list_path = args.list_path or ip10_internal.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip10_internal.DEFAULT_OUT)
+    log_path = _plan_log(config, args, out_path, ip10_internal.DEFAULT_LOG)
+    rows = ip10_internal.run(config, list_path, out_path, log_path=log_path)
+    print(
+        f"IP10 internal: {len(rows)} upcoming call(s) -> {out_path}; items -> {log_path}"
+    )
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.completion_date},{row.due_packages},"
+            f"{row.plan_date},{row.check},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ip10_called(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10_called
+
+    list_path = args.list_path or ip10_called.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip10_called.DEFAULT_OUT)
+    rows = ip10_called.run(config, list_path, out_path)
+    print(f"IP10 called: {len(rows)} row(s) -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.plan_date},{row.packages},{row.order},{row.action},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ip10_wo(config: Config, args: argparse.Namespace) -> int:
+    from . import ip10_wo
+
+    list_path = args.list_path or ip10_wo.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip10_wo.DEFAULT_OUT)
+    rows = ip10_wo.run(config, list_path, out_path)
+    print(f"IP10 WO: {len(rows)} row(s) -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(f"  {row.plan},{row.plan_date},{row.packages},{row.order},{row.seconds}{detail}")
+    return 0
+
+
+def _command_ip02(config: Config, args: argparse.Namespace) -> int:
+    from . import ip02
+
+    list_path = args.list_path or ip02.DEFAULT_LIST
+    out_path = _plan_output(config, args, ip02.DEFAULT_OUT)
+    log_path = _plan_log(config, args, out_path, ip02.DEFAULT_LOG)
+    rows = ip02.run(config, list_path, out_path, log_path=log_path)
+    print(f"IP02: {len(rows)} row(s) -> {out_path}; items -> {log_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(
+            f"  {row.plan},{row.item},{row.completion_date},{row.due_packages},"
+            f"{row.plan_date},{row.check},{row.seconds}{detail}"
+        )
+    return 0
+
+
+def _command_ih06(config: Config, args: argparse.Namespace) -> int:
+    from . import ih06
+
+    list_path = args.list_path or ih06.DEFAULT_LIST
+    out_path = _plan_output(config, args, ih06.DEFAULT_OUT)
+    rows = ih06.run(config, list_path, out_path)
+    found = sum(1 for row in rows if row.has_plan == "Yes")
+    print(f"IH06: {found}/{len(rows)} tag(s) with an inspection plan -> {out_path}")
+    for row in rows:
+        detail = f" ({row.detail})" if row.detail else ""
+        print(f"  {row.tag},{row.has_plan},{row.plans},{row.seconds}{detail}")
+    return 0
+
+
 def _command_iw38_kpi(config: Config, args: argparse.Namespace) -> int:
     from . import iw38_kpi
 
@@ -673,6 +758,12 @@ def _command_forget_password(config: Config, args: argparse.Namespace) -> int:
     del args
     removed = credentials.forget(config)
     print("Removed." if removed else "Nothing was stored.")
+    return 0
+
+
+def _command_catalog(config: Config, args: argparse.Namespace) -> int:
+    del config, args
+    print(catalog.format_catalog(), end="")
     return 0
 
 
